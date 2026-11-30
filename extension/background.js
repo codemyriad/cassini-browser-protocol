@@ -117,7 +117,7 @@ function requireTrackReadiness(tabId) {
 }
 function browserHealth() {
   const candidates = new Set([...lostMeetings.values()].map(f => f.tabId).concat([...frames].filter(f => !f.obsolete && f.sourceCount > 0).map(f => f.tabId)));
-  const tabs = [...candidates].slice(0, 100).map(tabReadiness);
+  const tabs = [...candidates].map(tabReadiness).filter(Boolean).slice(0, 100);
   const state = tabs.some(t => t.state === "reloadRequired") ? "reloadRequired" : tabs.some(t => t.state === "checking") ? "checking" : tabs.length ? "ready" : "idle";
   return {worker:"ready", nativeControl:appControl.port ? "connected" : "disconnected",
     extensionVersion, extensionInstance, ...companionDiagnostics, state, tabs};

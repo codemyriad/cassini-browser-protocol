@@ -114,3 +114,49 @@ test('D-1213 (b): opening the popup retries a lost frame, and a browser-confirme
     assert.equal(opened.browserHealth.state, 'ready');
   } finally { app.close(); }
 });
+
+test('D-1213 (c): sole meeting frame reconnecting ready before reporting sources never breaks status reporting or admits Start early', async () => {
+  const app = await setup(1);
+  try {
+    const { popupState } = await view;
+    await optIn(app);
+    // Tab 2 has only its main meeting frame (frameId 0). It disconnects and cannot be repaired yet.
+    app.pages[0].onDisconnect.emit();
+    await app.api.repairTab(2, 0);
+    assert.equal(tabState(app), 'reloadRequired');
+    // The sole meeting frame reconnects ready before reporting sources: lostMeetings still
+    // holds its entry while tabReadiness(2) returns null.
+    const recovered = reconnectedRelay(app, 2, 0);
+    const health = app.api.browserHealth();
+    assert.equal(health.state, 'idle');
+    assert.deepEqual([...health.tabs], []);
+    const ctrl = app.api.controlStatus();
+    assert.equal(ctrl.type, 'status');
+    assert.equal(ctrl.browserHealth.state, 'idle');
+    assert.deepEqual([...ctrl.browserHealth.tabs], []);
+    const popupBeforeSources = await rpc(app, { type: 'status', tabId: 2 });
+    assert.equal(popupBeforeSources.error, undefined);
+    assert.equal(popupBeforeSources.browserHealth.state, 'idle');
+    assert.deepEqual([...popupBeforeSources.browserHealth.tabs], []);
+    // Start recording must NOT be admitted until sources return.
+    const beforeRecord = popupState(popupBeforeSources, meetingTab).record;
+    assert.equal(beforeRecord.action, 'start');
+    assert.equal(beforeRecord.enabled, false);
+    const earlyAsk = await rpc(app, { type: 'recordRequest', action: 'start', tabId: 2 });
+    assert.equal(earlyAsk.code, 'noSources');
+    assert.equal(sent(app.ports.at(-1), 'recordRequest').length, 0);
+    // Once sources return, readiness and Start recording become ready again.
+    recovered.onMessage.emit({ type: 'discovery', sourceCount: 1 });
+    assert.equal(tabState(app), 'ready');
+    assert.equal(app.api.browserHealth().state, 'ready');
+    assert.equal(app.api.controlStatus().browserHealth.state, 'ready');
+    const popupAfterSources = await rpc(app, { type: 'status', tabId: 2 });
+    assert.equal(popupAfterSources.browserHealth.tabs.find(tab => tab.tabId === 2).state, 'ready');
+    const afterRecord = popupState(popupAfterSources, meetingTab).record;
+    assert.deepEqual({ action: afterRecord.action, enabled: afterRecord.enabled, hint: afterRecord.hint }, { action: 'start', enabled: true, hint: '' });
+    const accepted = await popupAsk(app, { ok: true });
+    assert.equal(accepted.reply.error, undefined);
+    assert.equal((await app.command({ type: 'command', requestId: 'sole-recovered', action: 'start', tabId: 2, mode: 'tracks', independent: true })).ok, true);
+    await app.api.stop();
+  } finally { app.close(); }
+});
