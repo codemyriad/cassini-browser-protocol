@@ -43,6 +43,7 @@
         "https://*.challenges.cloudflare.com/*",
         "https://*.hcaptcha.com/*",
         "https://www.google.com/recaptcha/*",
+        "https://recaptcha.google.com/recaptcha/*",
         "https://www.recaptcha.net/recaptcha/*"
       ],
       "js": [
@@ -64,6 +65,7 @@
         "https://*.challenges.cloudflare.com/*",
         "https://*.hcaptcha.com/*",
         "https://www.google.com/recaptcha/*",
+        "https://recaptcha.google.com/recaptcha/*",
         "https://www.recaptcha.net/recaptcha/*"
       ],
       "js": [

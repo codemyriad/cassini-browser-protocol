@@ -853,8 +853,8 @@ not authorize recording without the existing popup/app command.
 Security-challenge frames never host a meeting and reject pages whose native
 functions were replaced, so neither manifest content script runs in them
 (extension 0.2.40, D-1217): `https://*.challenges.cloudflare.com/*`,
-`https://*.hcaptcha.com/*`, `https://www.google.com/recaptcha/*` and
-`https://www.recaptcha.net/recaptcha/*`. Both entries carry the same
+`https://*.hcaptcha.com/*`, `https://www.google.com/recaptcha/*`,
+`https://recaptcha.google.com/recaptcha/*` and `https://www.recaptcha.net/recaptcha/*`. Both entries carry the same
 `exclude_matches`. Repair may still inject the isolated relay there, which
 changes no page global; it never injects the MAIN-world collector or hook.
 

@@ -18,6 +18,7 @@ for(const entry of manifest.content_scripts)assert.deepEqual(entry.exclude_match
 const challenges=['https://challenges.cloudflare.com/cdn-cgi/challenge-platform/fixture',
  'https://newassets.hcaptcha.com/captcha/v1/fixture/static/hcaptcha.html',
  'https://www.google.com/recaptcha/api2/anchor?fixture=1',
+ 'https://recaptcha.google.com/recaptcha/api2/bframe?fixture=1',
  'https://www.recaptcha.net/recaptcha/api2/anchor?fixture=1'];
 const ordinary=['https://meet.cassini.test/','https://embed.cassini.test/call'];
 const temporary=await mkdtemp(path.join(os.tmpdir(),'cassini-challenge-frames-'));
