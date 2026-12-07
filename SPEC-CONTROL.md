@@ -1504,11 +1504,43 @@ microphone in a silent room does). For the terminal check, an output track is en
 when its context closed, or when every source track that ever fed it a rooted
 microphone has ended (through nested outputs too, each walked once per check
 under a work budget whose exhaustion means not ended); disconnecting or suspending a
-graph is not an end. Not covered:
-microphone audio carried outside the graph (AudioWorklet or ScriptProcessor message
-ports, `MediaStreamTrackProcessor`/`Generator`, Insertable Streams) and nodes made by
-constructors reached through a prototype's `constructor`; these stay unknown, with
-manual recording preserved. Edges are bounded per node; an unrecorded edge can only
+graph is not an end.
+
+**Worker pipeline lineage (extension 0.2.41, D-1278).** Google Meet now carries the
+microphone through a dedicated `Worker`: the readable of a `MediaStreamTrackProcessor`
+on the microphone goes in, and the worker writes either a `MediaStreamTrackGenerator`
+that the page sends (its lowpass path) or the encoded writable of an `RTCRtpSender`
+that never has a track (its WebAssembly encoder path, `createEncodedStreams()` on a
+sendonly transceiver). The collector records these links only from native calls that
+succeeded in its own document/frame: an audio `MediaStreamTrackProcessor` (constructor,
+options read once as own data properties) maps its native `readable` to its source
+track; an audio `MediaStreamTrackGenerator` maps its native `writable` to the generator
+track; `RTCRtpSender.prototype.createEncodedStreams()` maps the returned unlocked
+`writable` to that sender. A `Worker.prototype.postMessage` transfer links a recorded
+stream to that worker only when the transfer list is an array (or an own data
+`transfer` array in the options bag) whose elements are own data properties; the
+collector hands the native call its own copy with its own iterator, and each stream
+must go from unlocked to locked across the successful call. A generator track whose
+writable went to a worker, and a trackless encoded sender whose writable went to a
+worker, are rooted while that worker received a processor readable whose track is
+live, enabled, unmuted and itself rooted (recursively, each worker walked at most once
+per read under the shared depth and work budget). The trackless sender's captured
+endpoint for the terminal check is its worker itself, read at each check rather than
+copied at qualification: it ends only when every processor track that worker holds has
+ended and the worker never overflowed; a worker-fed generator ends natively or under
+the same worker rule. Terminating a worker or cancelling a stream is not an end. A worker keeps at
+most 16 processor tracks (ended ones retired first); beyond that it never qualifies a
+trackless sender and never ends. Like the WebAudio rule this is structural: it does
+not prove the worker wrote the microphone into the sink. A page that hands a live,
+enabled, captured microphone and a sender's sink to the same worker and then sends
+other audio qualifies, as it already would by sending the microphone (D80.4); a
+worker holding only generated, received or display audio, a microphone held by a
+different worker, a disabled microphone, a main-thread pipe and a transfer list read
+through a getter stay negative (`tests/rtc-evidence-pipelines.mjs`). Not covered:
+microphone audio carried outside the graph and these worker links (AudioWorklet or
+ScriptProcessor message ports, `MessagePort`, `SharedWorker`, `RTCRtpScriptTransform`,
+main-thread stream pipes) and nodes or streams made by constructors reached through a
+prototype's `constructor`; these stay unknown, with manual recording preserved. Edges are bounded per node; an unrecorded edge can only
 withhold lineage. A `disconnect()` made through another frame's or realm's
 `AudioNode` methods is invisible to this collector, so the edge it removed can keep
 an output rooted. Exploiting that requires a live, enabled, captured microphone in
@@ -1696,7 +1728,7 @@ media-progress verification, and the consumer owns the receipt-time expiry below
 | Maximum age of each direction's native qualifying progress when publishing active | 2500 ms, including asynchronous collection/read delay |
 | Maximum interval between media-backed active refresh snapshots while qualifying progress continues | 2000 ms |
 | Producer deadline to post unknown after either direction stops progressing | 5000 ms after the older of the last qualifying received-progress (or held received observation) and captured-sender-progress times |
-| Received-media hold after the last received burst | 30000 ms (extension 0.2.41, D-1279; below) |
+| Received-media hold after the last received burst | 30000 ms (extension 0.2.42, D-1279; below) |
 | Consumer active-proof expiry | 5000 ms after receipt of the last accepted media-backed active row; expired at elapsed >=5000 ms |
 
 Each active refresh MUST earn fresh qualifying counter progress in BOTH directions
@@ -1743,7 +1775,7 @@ automatic-admission lease. Shared freshness vectors cover exact boundaries,
 healthy-heartbeat expiry, cached refresh refusal, media-backed renewal, revocation
 and unchanged owner/route behavior.
 
-#### Received-media hold (extension 0.2.41, D-1279)
+#### Received-media hold (extension 0.2.42, D-1279)
 
 Some relays send no inbound RTP at all while no other participant speaks. A live
 Microsoft Teams web meeting (teams.live.com, observed 2026-12-07) forwards zero
