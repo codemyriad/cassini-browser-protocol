@@ -1525,9 +1525,10 @@ writable went to a worker, and a trackless encoded sender whose writable went to
 worker, are rooted while that worker received a processor readable whose track is
 live, enabled, unmuted and itself rooted (recursively, each worker walked at most once
 per read under the shared depth and work budget). The trackless sender's captured
-endpoints for the terminal check are the processor tracks its worker received; a
-worker-fed generator ends natively or when every processor track its worker received
-has ended. Terminating a worker or cancelling a stream is not an end. A worker keeps at
+endpoint for the terminal check is its worker itself, read at each check rather than
+copied at qualification: it ends only when every processor track that worker holds has
+ended and the worker never overflowed; a worker-fed generator ends natively or under
+the same worker rule. Terminating a worker or cancelling a stream is not an end. A worker keeps at
 most 16 processor tracks (ended ones retired first); beyond that it never qualifies a
 trackless sender and never ends. Like the WebAudio rule this is structural: it does
 not prove the worker wrote the microphone into the sink. A page that hands a live,

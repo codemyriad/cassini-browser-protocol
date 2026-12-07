@@ -250,6 +250,8 @@
     for(let i=0;i<endpoints.length;i++){
       const entry=endpoints[i];if(!closed(entry.pc))return false;
       for(let j=0;j<entry.tracks.length;j++)if(!finished(entry.tracks[j],check))return false;
+      // A trackless encoded sender's witness is its worker: its current sources and overflow latch.
+      for(let j=0;j<entry.workers.length;j++)if(--check.budget<0||!workerEnded(entry.workers[j],check))return false;
     }
     return true;
   };
@@ -597,7 +599,7 @@
     for(let i=0;i<peers.length;i++){
       const entry=peers[i];if(entry.generation!==generation||!connected(entry.pc))continue;
       let receiving=false,sendingNow=false;
-      const slots=nativeSlots(entry.pc,diagnostic),captured=list();
+      const slots=nativeSlots(entry.pc,diagnostic),captured=list(),feeders=list();
       for(let j=0;j<slots.length;j++){
         const slot=slots[j],receiver=get(transceiverReceiver,slot),track=get(receiverTrack,receiver),sender=get(transceiverSender,slot),out=get(senderTrack,sender);
         if(receive(entry.pc,receiver,track,slot)){
@@ -610,8 +612,9 @@
           const proof=find(entry.senders,sender);
           if(proof?.track===out&&instant-proof.at<=2500){
             sendingNow=true;if(proof.progress>sent){sent=proof.progress;sendAt=proof.at}
-            // A trackless encoded sender's endpoints are the microphones its worker received.
-            if(out===null){const fed=encodedFeed(sender)?.fed;if(fed)for(let k=0;k<fed.tracks.length;k++)add(captured,fed.tracks[k])}
+            // A trackless encoded sender's endpoint is its worker: the terminal check reads
+            // that worker's current microphones and overflow latch, never a copy of them.
+            if(out===null){const worker=encodedFeed(sender)?.worker;if(worker){let known=false;for(let k=0;k<feeders.length;k++)if(feeders[k]===worker)known=true;if(!known)add(feeders,worker)}}
             else add(captured,out);
           }
         }
@@ -619,7 +622,7 @@
       if(entry.heard)heardNow=true;
       if(receiving)receivedPeers++;if(sendingNow)capturedSendingPeers++;
       if(receiving&&sendingNow)samePeerCount++;
-      if(receiving||sendingNow)add(members,{pc:entry.pc,tracks:captured});
+      if(receiving||sendingNow)add(members,{pc:entry.pc,tracks:captured,workers:feeders});
     }
     // D80.5: all these native peers belong to this one document/frame collector.
     // Never combine observations from another collector, document or relay port.
@@ -631,14 +634,14 @@
       for(let j=0;j<qualified.length;j++)if(qualified[j].pc===member.pc)endpoint=qualified[j];
       // Retain previously observed capture endpoints through mute/replacement
       // until a native terminal/new-session boundary, as in the same-PC path.
-      if(endpoint){if(member.tracks.length)endpoint.tracks=member.tracks}
+      if(endpoint){if(member.tracks.length||member.workers.length){endpoint.tracks=member.tracks;endpoint.workers=member.workers}}
       else if(qualified.length<64)add(qualified,member);
       else{
         // No room to qualify it: keep its endpoint as a teardown witness (once per peer) so the end of the
         // episode is never reported while its microphone is still live; with no room even for that, never report it.
         overflow=true;cohortQualified=false;
         let witness=null;for(let j=0;j<overflowQualified.length;j++)if(overflowQualified[j].pc===member.pc)witness=overflowQualified[j];
-        if(witness){if(member.tracks.length)witness.tracks=member.tracks}
+        if(witness){if(member.tracks.length||member.workers.length){witness.tracks=member.tracks;witness.workers=member.workers}}
         else if(overflowQualified.length<64)add(overflowQualified,member);
         else lostEndpoint=true;
       }

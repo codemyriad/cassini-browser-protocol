@@ -551,6 +551,9 @@ readable transferred to a dedicated worker that writes a sent `MediaStreamTrackG
 (lowpass), and one that writes the encoded writable of a sender with no track (the
 WebAssembly encoder; genuine encoded frames come from a second, synthetic sender). Both
 must qualify, and closing the peers and stopping the microphone must report `ended`.
+A third case qualifies the encoded sender, then transfers 17 more live microphone clones
+into its worker (past the 16-track bound); closing every peer and stopping the 16 tracks
+the worker retained must not report `ended` while the seventeenth is live.
 Negatives keep real send and receive progress and must stay unqualified over several
 samples: the microphone and the sink in different workers, a synthetic track behind the
 processor, a disabled microphone (which then qualifies once enabled), a main-thread

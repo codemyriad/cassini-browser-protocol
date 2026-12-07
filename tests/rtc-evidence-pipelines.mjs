@@ -15,7 +15,7 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const temporary=await mkdtemp(path.join(os.tmpdir(),'cassini-rtc-pipelines-'));
 const server=createServer((request,response)=>{response.setHeader('Content-Type','text/html');response.end('<!doctype html><title>Worker pipeline fixture</title>');});
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-const positive=['encoded-sender','lowpass-generator'];
+const positive=['encoded-sender','lowpass-generator','encoded-worker-overflow'];
 const negative=['encoded-split-workers','encoded-synthetic-processor','encoded-disabled-mic','generator-synthetic-processor','main-thread-pipe','getter-transfer-list'];
 
 // Runs in the page. Two loopback PCs carry the sent audio, so the receive half is
@@ -93,6 +93,24 @@ try{
       if(positive.includes(fixture)){
         // Failure-only bound: the collector samples once per second.
         await page.waitForFunction(()=>{const value=__cassiniCallEvidenceV1.read();return value.cohortQualified&&value.capturedSendingPeers===1&&value.receivedPeers>=1&&value.sentVersion>0},null,{timeout:30000});
+        if(fixture==='encoded-worker-overflow'){
+          // After qualification the worker receives 17 more live microphones, past its 16-track bound.
+          // Closing every peer and stopping the 16 it retained must not end the episode while the
+          // seventeenth microphone is live: the qualified endpoint is the worker, with its overflow latch.
+          await page.evaluate(()=>{
+            const clones=Array.from({length:17},()=>fixtureMic.clone()),readables=clones.map(track=>new MediaStreamTrackProcessor({track}).readable);
+            fixtureWorkers[0].postMessage({held:readables},readables);
+            for(const pc of fixturePeers)pc.close();fixtureMic.stop();for(const track of clones.slice(0,15))track.stop();
+            window.fixtureWatch={from:__cassiniCallEvidenceV1.read().revision,ended:false,live:clones.slice(15)};
+          });
+          await page.waitForFunction(()=>{
+            const value=__cassiniCallEvidenceV1.read();if(value.ended)fixtureWatch.ended=true;
+            return fixtureWatch.ended||value.revision>=fixtureWatch.from+4;
+          },null,{timeout:30000});
+          assert.deepEqual(await page.evaluate(()=>({ended:fixtureWatch.ended,live:fixtureWatch.live.map(track=>track.readyState)})),{ended:false,live:['live','live']},fixture);
+          console.log('PASS worker pipeline overflow:',fixture,'— a worker past its microphone bound never ends the episode while a microphone it holds is live');
+          continue;
+        }
         // The captured endpoint is the microphone: closing every peer and ending it ends the episode.
         await page.evaluate(()=>{for(const pc of fixturePeers)pc.close();fixtureMic.stop()});
         await page.waitForFunction(()=>__cassiniCallEvidenceV1.read().ended===true,null,{timeout:30000});
