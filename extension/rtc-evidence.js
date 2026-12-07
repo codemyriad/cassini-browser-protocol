@@ -70,9 +70,10 @@
     address=addressOf(), sampling=false, heard=false;
   const documentGeneration=call(uuid,cryptoObject);
   // Captured-microphone lineage: a getUserMedia audio track (its own root), a
-  // proven clone of a lineage track, or the output track of a native WebAudio
-  // MediaStreamAudioDestinationNode (node). An output track has a root only
-  // while a live captured microphone source reaches that node (see reaches).
+  // proven clone of a lineage track, the output track of a native WebAudio
+  // MediaStreamAudioDestinationNode (node), or an audio MediaStreamTrackGenerator
+  // whose writable went to a dedicated Worker (worker). An output track has a root
+  // only while a live captured microphone source reaches that node or worker.
   const weakGet=method(NativeWeakMap?.prototype,'get'),weakSet=method(NativeWeakMap?.prototype,'set');
   const lookup=(map,key)=>{try{return call(weakGet,map,[key])}catch{return undefined}};
   const remember=(map,key,value)=>{try{call(weakSet,map,[key,value]);return true}catch{return false}};
@@ -81,6 +82,17 @@
     if(lineageIndex)return lookup(lineageIndex,track)||null;
     for(let i=0;i<roots.length;i++)if(roots[i].track===track)return roots[i];return null;
   };
+  // Worker pipelines: processor readable -> its source track; sink writable ->
+  // {track} for an audio generator or {sender} for an encoded sender; worker ->
+  // the processor tracks it received; encoded sender -> the worker that holds its writable.
+  const WorkerClass=globalThis.Worker,Processor=globalThis.MediaStreamTrackProcessor,Generator=globalThis.MediaStreamTrackGenerator;
+  const workerPost=method(WorkerClass?.prototype,'postMessage'),processorReadable=getter(Processor?.prototype,'readable'),
+    generatorWritable=getter(Generator?.prototype,'writable'),encodedStreams=method(Sender?.prototype,'createEncodedStreams'),
+    readableLocked=getter(globalThis.ReadableStream?.prototype,'locked'),writableLocked=getter(globalThis.WritableStream?.prototype,'locked'),
+    isArray=Array.isArray,iterator=Symbol.iterator;
+  const pipes=!!(lineageIndex&&workerPost&&processorReadable&&readableLocked&&writableLocked);
+  const processorTracks=pipes?new NativeWeakMap():null,sinks=pipes?new NativeWeakMap():null,
+    workerSources=pipes?new NativeWeakMap():null,encodedWorkers=pipes?new NativeWeakMap():null;
   // Compact in place without consulting page-owned array methods.
   const retire=(entries,ended)=>{
     let kept=0;
@@ -95,11 +107,11 @@
     if(entries.length<limit)add(entries,item);else lostEndpoint=true;
   };
   const endedTrack=track=>get(trackState,track)==='ended';
-  const rememberRoot=(track,ancestor=track,node=null)=>{
+  const rememberRoot=(track,ancestor=track,node=null,worker=null)=>{
     if(lineageOf(track))return;
     if(roots.length>=1024)retire(roots,value=>endedTrack(value.track));
     if(roots.length>=1024){rememberExcess(excessRoots,track,1024,endedTrack);return}
-    const value={track,root:ancestor,node};
+    const value={track,root:ancestor,node,worker};
     if(lineageIndex&&!remember(lineageIndex,track,value))return;add(roots,value);
   };
   const live=track=>get(trackKind,track)==='audio'&&get(trackState,track)==='live';
@@ -170,7 +182,29 @@
   }
   function lineage(track,state){
     const value=lineageOf(track);if(!value)return null;
-    return value.root||reaches(value.node,state);
+    return value.root||(value.node?reaches(value.node,state):value.worker?workerRoot(value.worker,state):null);
+  }
+  // Worker pipeline lineage (extension 0.2.41): a dedicated Worker that received,
+  // through a native transfer recorded below, the readable of a native
+  // MediaStreamTrackProcessor on a lineage track carries that microphone into
+  // every sink it also received the same way. Each worker is walked at most
+  // once per evaluation, under the evaluation's depth and work budget.
+  function workerRoot(worker,state){
+    const known=lookup(state.memo,worker);if(known!==undefined)return known;
+    remember(state.memo,worker,null);
+    const fed=pipes?lookup(workerSources,worker):null;
+    if(!fed||state.depth>8)return null;
+    let found=null;state.depth++;
+    try{
+      for(let i=0;i<fed.tracks.length;i++){
+        if(--state.budget<0)break;
+        const track=fed.tracks[i];
+        if(!live(track)||get(trackEnabled,track)!==true||get(trackMuted,track)!==false)continue;
+        found=lineage(track,state);if(found)break;
+      }
+    }finally{state.depth--}
+    remember(state.memo,worker,found);
+    return found;
   }
   const root=track=>lineage(track,evaluation());
   // An output ends like a track: natively, when its context closed, or when
@@ -182,6 +216,7 @@
   const finished=(track,state)=>{
     if(get(trackState,track)==='ended')return true;
     const value=lineageOf(track);if(!value||value.root||state.depth>8||--state.budget<0)return false;
+    if(!value.node)return value.worker?workerEnded(value.worker,state):false;
     const known=lookup(state.memo,value.node);if(known!==undefined)return known;
     remember(state.memo,value.node,false);
     let ended=contextOf(value.node)==='closed';
@@ -193,6 +228,19 @@
       finally{state.depth--}
     }
     remember(state.memo,value.node,ended);
+    return ended;
+  };
+  // A worker-fed sink ends when every microphone track ever transferred into
+  // that worker has ended; terminating a worker or cancelling a stream is not an end.
+  const workerEnded=(worker,state)=>{
+    const known=lookup(state.memo,worker);if(known!==undefined)return known;
+    remember(state.memo,worker,false);
+    const fed=pipes?lookup(workerSources,worker):null;
+    let ended=!!fed&&!fed.overflow&&fed.tracks.length>0;
+    state.depth++;
+    try{for(let i=0;ended&&i<fed.tracks.length;i++)if(!finished(fed.tracks[i],state))ended=false}
+    finally{state.depth--}
+    remember(state.memo,worker,ended);
     return ended;
   };
   const closed=pc=>get(signaling,pc)==='closed'||get(connection,pc)==='closed';
@@ -249,7 +297,7 @@
     },()=>{});
     return promise;
   };
-  if(clone)Track.prototype.clone=function(){const track=call(clone,this,arguments),value=lineageOf(this);if(value)rememberRoot(track,value.root,value.node);return track};
+  if(clone)Track.prototype.clone=function(){const track=call(clone,this,arguments),value=lineageOf(this);if(value)rememberRoot(track,value.root,value.node,value.worker);return track};
   // MediaStream.clone() clones natively, past the track wrapper. Chrome keeps
   // audio track order; an index pair inherits only with the same native label.
   if(streamClone&&streamTracks&&trackLabel)Stream.prototype.clone=function(){
@@ -258,7 +306,7 @@
       const from=call(streamTracks,this),to=call(streamTracks,stream);
       if(from.length===to.length)for(let i=0;i<from.length;i++){
         const value=lineageOf(from[i]);
-        if(value&&get(trackLabel,from[i])===get(trackLabel,to[i]))rememberRoot(to[i],value.root,value.node);
+        if(value&&get(trackLabel,from[i])===get(trackLabel,to[i]))rememberRoot(to[i],value.root,value.node,value.worker);
       }
     }catch{}
     return stream;
@@ -354,6 +402,80 @@
       return result;
     };
   }
+  if(pipes){
+    const slot=(args,position)=>position<args.length?args[position]:undefined;
+    const locked=value=>{const readable=get(readableLocked,value);return readable!==null?readable:get(writableLocked,value)};
+    const record=(key,value)=>{const entry=create(null);entry[key]=value;return entry};
+    const feed=(worker,track)=>{
+      let fed=lookup(workerSources,worker);
+      if(!fed){fed={tracks:list(),overflow:false};if(!remember(workerSources,worker,fed))return}
+      for(let i=0;i<fed.tracks.length;i++)if(fed.tracks[i]===track)return;
+      if(fed.tracks.length>=16)retire(fed.tracks,endedTrack);
+      if(fed.tracks.length<16)add(fed.tracks,track);else fed.overflow=true;
+    };
+    // Read own track and maxBufferSize once and pass a null-prototype options
+    // bag, so getters or proxies cannot hand native construction another track.
+    globalThis.MediaStreamTrackProcessor=new Proxy(Processor,{construct(target,args,newTarget){
+      const options=slot(args,0);
+      if(options&&(typeof options==='object'||typeof options==='function')){
+        let track,size,read=false;try{track=data(options,'track');size=data(options,'maxBufferSize');read=true}catch{}
+        if(read&&track!==undefined){
+          const clean=create(null);clean.track=track;if(size!==undefined)clean.maxBufferSize=size;
+          const processor=construct(target,[clean],newTarget);
+          try{if(get(trackKind,track)==='audio'){const readable=get(processorReadable,processor);if(readable)remember(processorTracks,readable,track)}}catch{}
+          return processor;
+        }
+      }
+      return construct(target,args,newTarget);
+    }});
+    if(Generator&&generatorWritable)globalThis.MediaStreamTrackGenerator=new Proxy(Generator,{construct(target,args,newTarget){
+      const generator=construct(target,args,newTarget);
+      try{if(get(trackKind,generator)==='audio'){const writable=get(generatorWritable,generator);if(writable)remember(sinks,writable,record('track',generator))}}catch{}
+      return generator;
+    }});
+    if(encodedStreams)Sender.prototype.createEncodedStreams=function(){
+      const streams=call(encodedStreams,this,arguments);
+      try{const writable=data(streams,'writable');if(writable&&get(writableLocked,writable)===false)remember(sinks,writable,record('sender',this))}catch{}
+      return streams;
+    };
+    // Only a transfer this native call performed links a stream to the worker:
+    // native conversion iterates a private copy through its own iterator, and
+    // each item must go from unlocked to locked across the successful call.
+    WorkerClass.prototype.postMessage=function(){
+      let args=arguments,copy=null,before=null;
+      try{
+        const options=slot(arguments,1);let given;
+        if(isArray(options))given=options;
+        else if(options&&typeof options==='object'){given=data(options,'transfer');if(!isArray(given))given=undefined}
+        const length=given?data(given,'length'):undefined;
+        if(safeInteger(length)&&length>=0&&length<=256){
+          const items=list();let complete=true;
+          for(let i=0;i<length;i++){const entry=descriptor(given,i);if(!entry||!call(own,entry,['value'])){complete=false;break}add(items,entry.value)}
+          if(complete){
+            define(items,iterator,{value:()=>{
+              let index=0;const next=create(null);
+              next.next=()=>{const result=create(null);result.done=index>=items.length;result.value=result.done?undefined:items[index++];return result};
+              return next;
+            }});
+            before=list();for(let i=0;i<items.length;i++)add(before,locked(items[i]));
+            const clean=create(null);clean.transfer=items;
+            args=[slot(arguments,0),isArray(options)?items:clean];copy=items;
+          }
+        }
+      }catch{args=arguments;copy=null}
+      const result=call(workerPost,this,args);
+      if(copy)try{
+        for(let i=0;i<copy.length;i++){
+          const item=copy[i];if(before[i]!==false||locked(item)!==true)continue;
+          const track=lookup(processorTracks,item);if(track){feed(this,track);continue}
+          const sink=lookup(sinks,item);if(!sink)continue;
+          if(sink.track)rememberRoot(sink.track,null,null,this);
+          else if(sink.sender&&!lookup(encodedWorkers,sink.sender))remember(encodedWorkers,sink.sender,this);
+        }
+      }catch{}
+      return result;
+    };
+  }
   const Wrapped=new Proxy(PC,{construct(target,args,newTarget){const pc=construct(target,args,newTarget);register(pc);return pc}});
   globalThis.RTCPeerConnection=Wrapped;
   if(globalThis.webkitRTCPeerConnection===PC)globalThis.webkitRTCPeerConnection=Wrapped;
@@ -401,7 +523,17 @@
     }catch{}
     return result;
   };
+  // An encoded sender with no track sends what its worker writes: it is captured
+  // while that worker holds a live, enabled, unmuted rooted microphone (D-1278).
+  const encodedFeed=sender=>{const worker=pipes?lookup(encodedWorkers,sender):undefined;return worker?{worker,fed:lookup(workerSources,worker)||null}:null};
   const sending=(pc,sender,track,slot,diagnostic)=>{
+    if(track===null){
+      if(!connected(pc)||get(senderTrack,sender)!==null||get(transceiverSender,slot)!==sender||(get(direction,slot)!=='sendrecv'&&get(direction,slot)!=='sendonly'))return false;
+      const encoded=encodedFeed(sender);if(!encoded)return false;
+      const captured=!!encoded.fed&&!encoded.fed.overflow&&workerRoot(encoded.worker,evaluation())!==null;
+      if(!captured&&diagnostic)diagnostic.unverifiedMicSenderObserved=true;
+      return captured;
+    }
     if(!connected(pc)||get(senderTrack,sender)!==track||!live(track)||get(trackEnabled,track)!==true||get(trackMuted,track)!==false)return false;
     const captured=root(track)!==null;
     if(get(transceiverSender,slot)!==sender||(get(direction,slot)!=='sendrecv'&&get(direction,slot)!=='sendonly'))return false;
@@ -476,7 +608,12 @@
         if(sending(entry.pc,sender,out,slot,diagnostic)){
           senderCount++;
           const proof=find(entry.senders,sender);
-          if(proof?.track===out&&instant-proof.at<=2500){sendingNow=true;if(proof.progress>sent){sent=proof.progress;sendAt=proof.at}add(captured,out)}
+          if(proof?.track===out&&instant-proof.at<=2500){
+            sendingNow=true;if(proof.progress>sent){sent=proof.progress;sendAt=proof.at}
+            // A trackless encoded sender's endpoints are the microphones its worker received.
+            if(out===null){const fed=encodedFeed(sender)?.fed;if(fed)for(let k=0;k<fed.tracks.length;k++)add(captured,fed.tracks[k])}
+            else add(captured,out);
+          }
         }
       }
       if(entry.heard)heardNow=true;

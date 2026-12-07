@@ -1504,11 +1504,42 @@ microphone in a silent room does). For the terminal check, an output track is en
 when its context closed, or when every source track that ever fed it a rooted
 microphone has ended (through nested outputs too, each walked once per check
 under a work budget whose exhaustion means not ended); disconnecting or suspending a
-graph is not an end. Not covered:
-microphone audio carried outside the graph (AudioWorklet or ScriptProcessor message
-ports, `MediaStreamTrackProcessor`/`Generator`, Insertable Streams) and nodes made by
-constructors reached through a prototype's `constructor`; these stay unknown, with
-manual recording preserved. Edges are bounded per node; an unrecorded edge can only
+graph is not an end.
+
+**Worker pipeline lineage (extension 0.2.41, D-1278).** Google Meet now carries the
+microphone through a dedicated `Worker`: the readable of a `MediaStreamTrackProcessor`
+on the microphone goes in, and the worker writes either a `MediaStreamTrackGenerator`
+that the page sends (its lowpass path) or the encoded writable of an `RTCRtpSender`
+that never has a track (its WebAssembly encoder path, `createEncodedStreams()` on a
+sendonly transceiver). The collector records these links only from native calls that
+succeeded in its own document/frame: an audio `MediaStreamTrackProcessor` (constructor,
+options read once as own data properties) maps its native `readable` to its source
+track; an audio `MediaStreamTrackGenerator` maps its native `writable` to the generator
+track; `RTCRtpSender.prototype.createEncodedStreams()` maps the returned unlocked
+`writable` to that sender. A `Worker.prototype.postMessage` transfer links a recorded
+stream to that worker only when the transfer list is an array (or an own data
+`transfer` array in the options bag) whose elements are own data properties; the
+collector hands the native call its own copy with its own iterator, and each stream
+must go from unlocked to locked across the successful call. A generator track whose
+writable went to a worker, and a trackless encoded sender whose writable went to a
+worker, are rooted while that worker received a processor readable whose track is
+live, enabled, unmuted and itself rooted (recursively, each worker walked at most once
+per read under the shared depth and work budget). The trackless sender's captured
+endpoints for the terminal check are the processor tracks its worker received; a
+worker-fed generator ends natively or when every processor track its worker received
+has ended. Terminating a worker or cancelling a stream is not an end. A worker keeps at
+most 16 processor tracks (ended ones retired first); beyond that it never qualifies a
+trackless sender and never ends. Like the WebAudio rule this is structural: it does
+not prove the worker wrote the microphone into the sink. A page that hands a live,
+enabled, captured microphone and a sender's sink to the same worker and then sends
+other audio qualifies, as it already would by sending the microphone (D80.4); a
+worker holding only generated, received or display audio, a microphone held by a
+different worker, a disabled microphone, a main-thread pipe and a transfer list read
+through a getter stay negative (`tests/rtc-evidence-pipelines.mjs`). Not covered:
+microphone audio carried outside the graph and these worker links (AudioWorklet or
+ScriptProcessor message ports, `MessagePort`, `SharedWorker`, `RTCRtpScriptTransform`,
+main-thread stream pipes) and nodes or streams made by constructors reached through a
+prototype's `constructor`; these stay unknown, with manual recording preserved. Edges are bounded per node; an unrecorded edge can only
 withhold lineage. A `disconnect()` made through another frame's or realm's
 `AudioNode` methods is invisible to this collector, so the edge it removed can keep
 an output rooted. Exploiting that requires a live, enabled, captured microphone in
