@@ -69,6 +69,9 @@
   let overflow=false, generation=0, revision=0, receivedVersion=0, sentVersion=0,
     address=addressOf(), sampling=false, heard=false;
   const documentGeneration=call(uuid,cryptoObject);
+  // Longest remote silence, after a received burst, that still counts as received
+  // progress while every one-second sample finds the same report fresh and unchanged.
+  const receiveHold=30000;
   // Captured-microphone lineage: a getUserMedia audio track (its own root), a
   // proven clone of a lineage track, or the output track of a native WebAudio
   // MediaStreamAudioDestinationNode (node). An output track has a root only
@@ -437,9 +440,9 @@
         if(stamp!==generation||entry.generation!==stamp||!(task.receive?receive:sending)(entry.pc,task.object,task.track,task.slot))continue;
         const entries=task.receive?entry.receivers:entry.senders;
         let state=find(entries,task.object);
-        if(state&&state.track!==task.track){state.track=task.track;state.slot=task.slot;state.counts=list();state.at=-Infinity;state.progress=0;state.votes=0}
-        if(!state){state={object:task.object,track:task.track,slot:task.slot,counts:list(),at:-Infinity,progress:0,votes:0};if(entries.length<64)add(entries,state);else{overflow=true;continue}}
-        const values=samples(report),counts=list();
+        if(state&&state.track!==task.track){state.track=task.track;state.slot=task.slot;state.counts=list();state.at=-Infinity;state.progress=0;state.votes=0;state.holdUntil=-Infinity}
+        if(!state){state={object:task.object,track:task.track,slot:task.slot,counts:list(),at:-Infinity,progress:0,votes:0,holdUntil:-Infinity};if(entries.length<64)add(entries,state);else{overflow=true;continue}}
+        const values=samples(report),counts=list();let observed=false;
         for(let j=0;j<values.length;j++){
           const row=values[j],type=data(row,'type'),kind=data(row,'kind')??data(row,'mediaType'),id=data(row,'id'),
             count=data(row,task.receive?'packetsReceived':'packetsSent'),at=data(row,'timestamp');
@@ -447,12 +450,23 @@
           const currentFresh=fresh(row);
           let previous=null;for(let k=0;k<state.counts.length;k++)if(state.counts[k].id===id)previous=state.counts[k];
           if(previous&&task.receive&&count-previous.count>=10)state.votes++;
-          if(previous&&previous.fresh&&currentFresh&&at>previous.at&&at-previous.at<=2500&&count>previous.count){
-            state.at=at-origin;state.progress=task.receive?++receivedVersion:++sentVersion;
+          const consecutive=previous&&previous.fresh&&currentFresh&&at>previous.at&&at-previous.at<=2500;
+          if(consecutive&&count>previous.count){
+            state.at=at-origin;state.progress=task.receive?++receivedVersion:++sentVersion;observed=true;
+            // A burst (the ten-packet floor) arms the receive hold; a stray packet never does.
+            if(task.receive&&count-previous.count>=10)state.holdUntil=state.at+receiveHold;
+          }else if(consecutive&&task.receive&&count===previous.count&&at-origin<=state.holdUntil){
+            // Remote silence on an established receive stream: the relay sends no RTP at all
+            // (Microsoft Teams forwards nothing while nobody else speaks). The same live
+            // receiver's report is still fresh and unchanged, so the hold renews receive proof.
+            state.at=at-origin;state.progress=++receivedVersion;observed=true;
           }
           add(counts,{id,count,at,fresh:currentFresh});
         }
         state.counts=counts;
+        // Any sample without progress or a held silent observation (missing, stale,
+        // decreasing or replaced report) ends the hold until a new burst re-arms it.
+        if(!observed)state.holdUntil=-Infinity;
       }
       if(stamp===generation)revision++;
     }catch{/* Any unavailable native brand or API withdraws proof. */}

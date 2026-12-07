@@ -1525,6 +1525,8 @@ at least one connected PC there must have live received-media progress in the
 same fresh observation window. These may be the same PC or separate PCs. The
 window is the existing 2500 ms maximum for BOTH directional progress proofs;
 expiry uses the older of the two selected proofs, including browser read latency.
+A held received observation (see "Received-media hold" below) is a received
+progress proof for this window.
 A newly progressing receiver cannot renew an old sender, or vice versa.
 
 The worker binds each protected read to Chrome's exact `documentId` and `frameId`,
@@ -1693,11 +1695,13 @@ media-progress verification, and the consumer owns the receipt-time expiry below
 | --- | --- |
 | Maximum age of each direction's native qualifying progress when publishing active | 2500 ms, including asynchronous collection/read delay |
 | Maximum interval between media-backed active refresh snapshots while qualifying progress continues | 2000 ms |
-| Producer deadline to post unknown after either direction stops progressing | 5000 ms after the older of the last qualifying received-progress and captured-sender-progress times |
+| Producer deadline to post unknown after either direction stops progressing | 5000 ms after the older of the last qualifying received-progress (or held received observation) and captured-sender-progress times |
+| Received-media hold after the last received burst | 30000 ms (extension 0.2.41, D-1279; below) |
 | Consumer active-proof expiry | 5000 ms after receipt of the last accepted media-backed active row; expired at elapsed >=5000 ms |
 
 Each active refresh MUST earn fresh qualifying counter progress in BOTH directions
-since that row's preceding active publication, with current live tracks/session and
+since that row's preceding active publication (on the received side, a held
+received observation under "Received-media hold" below also qualifies), with current live tracks/session and
 identity rechecked. A newer collector poll/revision, unchanged counter, cached
 boolean, increased snapshot sequence, or healthy transport alone is insufficient.
 The 2500 ms age check also applies at actual publication after async reads/queues;
@@ -1738,6 +1742,41 @@ Explicit manual recording remains subject to its existing controls, not this
 automatic-admission lease. Shared freshness vectors cover exact boundaries,
 healthy-heartbeat expiry, cached refresh refusal, media-backed renewal, revocation
 and unchanged owner/route behavior.
+
+#### Received-media hold (extension 0.2.41, D-1279)
+
+Some relays send no inbound RTP at all while no other participant speaks. A live
+Microsoft Teams web meeting (teams.live.com, observed 2026-12-07) forwards zero
+audio packets to a listener during remote silence, with no comfort noise, while
+the local captured microphone keeps sending DTX packets. Without a hold, active
+evidence lasted only while someone else was speaking and the popup check usually
+landed in a silence.
+
+The collector therefore counts a **held received observation** as received
+progress, under all of these conditions:
+
+* The same receiver, on the same live receiver track, in the same collector
+  generation, earned a qualifying burst at most 30000 ms earlier: two consecutive
+  fresh samples (each at most 2500 ms old and at most 2500 ms apart) whose
+  inbound-rtp audio `packetsReceived` rose by at least 10, the floor that already
+  rejects isolated DTX packets. Smaller increases are progress but never arm or
+  extend the hold.
+* Every one-second sample since that burst found the same report id fresh, at
+  most 2500 ms after the previous sample, with `packetsReceived` unchanged or
+  progressing. A missing, stale, late, failed or decreasing sample, a replaced
+  track, a closed or disconnected peer, or an address/generation fence ends the
+  hold until a new burst re-arms it.
+* The held observation's time is that sample's fresh report timestamp, so the
+  2500 ms age rule and producer withdrawal apply unchanged; an expired hold
+  withdraws within those bounds.
+
+The hold renews only the received half. The captured-sender half still needs its
+own fresh counter progress, so a muted, disabled, ended or replaced microphone
+withdraws active exactly as before, and a passive viewer, preview or synthetic
+sender stays negative. A held received observation is never vote evidence for
+the legacy `heard` latch. Its accepted cost: a remote side that has gone silent
+(or left without closing the transport) keeps an interactive session active for
+at most 30 s plus the withdrawal bounds while the local microphone sends.
 
 ### Three namespaces and the wire mapping
 

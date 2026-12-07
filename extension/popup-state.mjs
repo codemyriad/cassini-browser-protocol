@@ -101,7 +101,7 @@ function popupStatus(result, tab, reloadedTabId) {
       description: 'This tab was already open when the extension started, so Cassini cannot verify its call. Reload the tab, then rejoin your call. You can still start a recording manually.'};
     if (evidence.callEvidence.state === 'unknown') return {...view, title:'Interactive session is unverified',
       description:sourcedRow?.state === 'ready' ?
-        'Incoming meeting audio is available, but your browser microphone is not sending (muted or listen-only), so Cassini will not start by itself. You can record manually.' :
+        'Incoming meeting audio is available, but Cassini has not seen live audio both ways: your microphone may be muted or listen-only, or nobody else has spoken yet. Cassini will not start by itself until it has. You can record manually.' :
         'Cassini has not verified an interactive media session. Listen-only calls are not recorded automatically; start recording manually once meeting audio is available.'};
     if (evidence.callEvidence.state === 'active') return {...view, tone:'good', title:'Interactive media session detected',
       description:(evidence.captureCapability.kind === 'separated' ?
