@@ -1,6 +1,6 @@
 {
  "rule": "SPEC-CONTROL.md, Received-media hold (extension 0.2.41, D-1279)",
- "note": "One captured-microphone sendrecv peer, sampled once per second. Each tick adds receive/send packets to the inbound/outbound audio counters; age is the report timestamp age in ms; gapMs is extra time before the tick. expect is the collector's cohortQualified after that tick. Proof without a renewing sample still expires PROGRESS_AGE_MS after its last observation.",
+ "note": "One captured-microphone sendrecv peer, sampled once per second. Each tick adds receive/send packets to the inbound/outbound audio counters; age is the report timestamp age in ms; gapMs is extra time before the tick. expect is the collector's cohortQualified after that tick. Proof without a renewing sample still expires PROGRESS_AGE_MS after its last observation. Optional per-tick connection (peer connection state) and direction (transceiver currentDirection) apply before that tick and persist until changed.",
  "constants": {
   "RECEIVE_HOLD_MS": 30000,
   "PROGRESS_AGE_MS": 2500,
@@ -172,6 +172,92 @@
      "receive": 0,
      "send": 0,
      "expect": false
+    }
+   ]
+  },
+  {
+   "name": "disconnected-for-one-sample-needs-new-burst",
+   "ticks": [
+    {
+     "receive": 20,
+     "send": 20,
+     "expect": false
+    },
+    {
+     "receive": 20,
+     "send": 20,
+     "expect": true
+    },
+    {
+     "receive": 0,
+     "send": 5,
+     "expect": true
+    },
+    {
+     "connection": "disconnected",
+     "receive": 0,
+     "send": 5,
+     "expect": false
+    },
+    {
+     "connection": "connected",
+     "repeat": 10,
+     "receive": 0,
+     "send": 5,
+     "expect": false
+    },
+    {
+     "receive": 20,
+     "send": 20,
+     "expect": true
+    },
+    {
+     "receive": 0,
+     "send": 5,
+     "expect": true
+    }
+   ]
+  },
+  {
+   "name": "receive-direction-removed-for-one-sample-needs-new-burst",
+   "ticks": [
+    {
+     "receive": 20,
+     "send": 20,
+     "expect": false
+    },
+    {
+     "receive": 20,
+     "send": 20,
+     "expect": true
+    },
+    {
+     "receive": 0,
+     "send": 5,
+     "expect": true
+    },
+    {
+     "direction": "sendonly",
+     "receive": 0,
+     "send": 5,
+     "expect": false
+    },
+    {
+     "direction": "sendrecv",
+     "repeat": 10,
+     "receive": 0,
+     "send": 5,
+     "expect": false
+    },
+    {
+     "receive": 20,
+     "send": 20,
+     "expect": true
+    },
+    {
+     "receive": 0,
+     "send": 5,
+     "expect": true
     }
    ]
   }

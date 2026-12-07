@@ -58,9 +58,10 @@ function fixture(){
     async getStats(){this.statsReads=(this.statsReads||0)+1;if(this.pending)await this.pending;return new Report([['out',{id:'out',type:'outbound-rtp',kind:'audio',packetsSent:this.packets,timestamp:origin+now-this.age}]])}
   }
   class Receiver {
-    #track=new Track();constructor(){this.packets=0;this.age=0}
+    #track=new Track();constructor(){this.packets=0;this.age=0;this.pending=null}
     get track(){return this.#track}
     async getStats(){
+      if(this.pending)await this.pending;
       const report=new Report([['in',{id:'in',type:'inbound-rtp',kind:'audio',packetsReceived:this.packets,timestamp:origin+now-this.age}]]);
       for(let i=0;i<this.extraRows;i++)report.set(i,{type:'candidate-pair'});
       return report;
@@ -76,6 +77,7 @@ function fixture(){
     get connectionState(){return this.#connection}get iceConnectionState(){return this.#connection}get signalingState(){return this.#signal}
     getTransceivers(){return this.slots}setRemoteDescription(){return Promise.resolve()}
     close(){this.#signal='closed';this.#connection='closed'}
+    setConnection(value){this.#connection=value}
   }
   let address='https://neutral.invalid/call';
   const location={get href(){return address}};
@@ -683,6 +685,45 @@ test('the receive hold needs a ten-packet burst, a continuous fresh report and a
   }
 });
 
+// An interrupted receiver (not sampled for even one interval) loses its hold and counter
+// continuity: after it comes back, remote silence alone never renews receive proof.
+test('a receiver interrupted for one sample needs a new burst before the hold renews receive proof',async()=>{
+  const interruptions={
+    disconnected:{cut:p=>p.pc.setConnection('disconnected'),restore:p=>p.pc.setConnection('connected')},
+    'receive direction removed':{cut:p=>{p.pc.slots[0].currentDirection='sendonly'},restore:p=>{p.pc.slots[0].currentDirection='sendrecv'}},
+    'receiver track ended':{cut:p=>{p.receiver.track.readyState='ended'},restore:p=>{p.receiver.track.readyState='live'}},
+  };
+  for(const [name,{cut,restore}] of Object.entries(interruptions)){
+    const f=fixture(),peer=await f.peer();
+    await f.tick([peer]);await f.tick([peer]);
+    await f.tick([peer],{receive:0,send:5});assert.equal(f.read().cohortQualified,true,`${name}: held before the interruption`);
+    cut(peer);await f.tick([peer],{receive:0,send:5});assert.equal(f.read().cohortQualified,false,`${name}: interrupted`);
+    restore(peer);
+    const version=f.read().receivedVersion;
+    for(let second=1;second<=10;second++){
+      await f.tick([peer],{receive:0,send:5});
+      const value=f.read();
+      assert.equal(value.cohortQualified,false,`${name}: no renewed proof at ${second} s of silence after the interruption`);
+      assert.ok(value.receivedVersion<=version,`${name}: receivedVersion does not advance without a new burst`);
+    }
+    // A new burst after the interruption re-arms the hold.
+    await f.tick([peer]);await f.tick([peer]);assert.equal(f.read().cohortQualified,true,`${name}: new burst qualifies`);
+    await f.tick([peer],{receive:0,send:5});assert.equal(f.read().cohortQualified,true,`${name}: new burst re-arms the hold`);
+  }
+});
+test('a receiver invalidated while its stats are pending loses its hold',async()=>{
+  const f=fixture(),peer=await f.peer();
+  await f.tick([peer]);await f.tick([peer]);await f.tick([peer],{receive:0,send:5});
+  assert.equal(f.read().cohortQualified,true);
+  let release,entered=false;
+  const pending=new Promise(resolve=>release=resolve);
+  Object.defineProperty(peer.receiver,'pending',{get(){entered=true;return pending}});
+  const sampling=f.tick([peer],{receive:0,send:5});await until(()=>entered);
+  peer.pc.setConnection('disconnected');release();await sampling;
+  peer.pc.setConnection('connected');
+  for(let second=1;second<=5;second++){await f.tick([peer],{receive:0,send:5});assert.equal(f.read().cohortQualified,false,`silence ${second} s after invalidation`)}
+});
+
 // Shared vectors for the same rule (conformance/control/receive-hold-vectors.json).
 test('receive-hold conformance vectors',async()=>{
   const contract=fs.existsSync(path.join(__dirname,'../../conformance/control/receive-hold-vectors.json'))?path.join(__dirname,'../..'):path.join(__dirname,'../../browser-protocol');
@@ -692,6 +733,7 @@ test('receive-hold conformance vectors',async()=>{
     const f=fixture(),peer=await f.peer();let index=0;
     for(const step of vector.ticks)for(let i=0;i<(step.repeat||1);i++){
       index++;peer.receiver.age=step.receiverAge||0;if(step.gapMs)f.advance(step.gapMs);
+      if(step.connection)peer.pc.setConnection(step.connection);if(step.direction)peer.pc.slots[0].currentDirection=step.direction;
       await f.tick([peer],{receive:step.receive,send:step.send});
       assert.equal(f.read().cohortQualified,step.expect,`${vector.name} tick ${index}`);
     }

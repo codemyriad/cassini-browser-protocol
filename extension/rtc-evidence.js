@@ -67,7 +67,7 @@
   const roots=list(), peers=list(), excessPeers=list(), excessRoots=list();
   let qualified=list(), overflowQualified=list(), lostEndpoint=false;
   let overflow=false, generation=0, revision=0, receivedVersion=0, sentVersion=0,
-    address=addressOf(), sampling=false, heard=false;
+    address=addressOf(), sampling=false, heard=false, pass=0;
   const documentGeneration=call(uuid,cryptoObject);
   // Longest remote silence, after a received burst, that still counts as received
   // progress while every one-second sample finds the same report fresh and unchanged.
@@ -414,7 +414,7 @@
   const receive=(pc,receiver,track,slot)=>connected(pc)&&get(receiverTrack,receiver)===track&&live(track)&&
     get(transceiverReceiver,slot)===receiver&&(get(direction,slot)==='sendrecv'||get(direction,slot)==='recvonly');
   async function sample(){
-    if(sampling)return;sampling=true;refresh();const stamp=generation;
+    if(sampling)return;sampling=true;refresh();const stamp=generation,current=++pass;
     try{
       const tasks=list();
       for(let i=0;i<peers.length;i++){
@@ -442,6 +442,7 @@
         let state=find(entries,task.object);
         if(state&&state.track!==task.track){state.track=task.track;state.slot=task.slot;state.counts=list();state.at=-Infinity;state.progress=0;state.votes=0;state.holdUntil=-Infinity}
         if(!state){state={object:task.object,track:task.track,slot:task.slot,counts:list(),at:-Infinity,progress:0,votes:0,holdUntil:-Infinity};if(entries.length<64)add(entries,state);else{overflow=true;continue}}
+        state.pass=current;
         const values=samples(report),counts=list();let observed=false;
         for(let j=0;j<values.length;j++){
           const row=values[j],type=data(row,'type'),kind=data(row,'kind')??data(row,'mediaType'),id=data(row,'id'),
@@ -470,7 +471,17 @@
       }
       if(stamp===generation)revision++;
     }catch{/* Any unavailable native brand or API withdraws proof. */}
-    finally{sampling=false}
+    finally{
+      // A tracked receiver this sample did not process (disconnected or closed peer, receive
+      // direction removed, receiver/track invalidated during the sample, failed sample) loses
+      // its hold, its last proof time and counter continuity: after it returns it needs two fresh
+      // samples to prove progress again, and only a new burst re-arms the hold.
+      for(let i=0;i<peers.length;i++){
+        const receivers=peers[i].receivers;
+        for(let j=0;j<receivers.length;j++){const state=receivers[j];if(state.pass!==current){state.holdUntil=-Infinity;state.at=-Infinity;state.counts=list()}}
+      }
+      sampling=false;
+    }
   }
   function read(){
     refresh();const instant=now();let sourceCount=0,senderCount=0,receivedPeers=0,capturedSendingPeers=0,samePeerCount=0,

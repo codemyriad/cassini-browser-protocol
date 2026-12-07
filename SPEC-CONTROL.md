@@ -1765,7 +1765,11 @@ progress, under all of these conditions:
   most 2500 ms after the previous sample, with `packetsReceived` unchanged or
   progressing. A missing, stale, late, failed or decreasing sample, a replaced
   track, a closed or disconnected peer, or an address/generation fence ends the
-  hold until a new burst re-arms it.
+  hold until a new burst re-arms it. A tracked receiver that any sample skips or
+  invalidates (peer not connected, receive direction removed, receiver or track
+  replaced or ended, including while its stats were pending) also loses its last
+  received-progress time and counter continuity: once it returns it needs two
+  fresh samples to prove progress again, and silence alone never renews it.
 * The held observation's time is that sample's fresh report timestamp, so the
   2500 ms age rule and producer withdrawal apply unchanged; an expired hold
   withdraws within those bounds.
