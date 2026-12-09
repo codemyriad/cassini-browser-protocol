@@ -18,7 +18,7 @@ common part lives here, so there is one copy of it instead of two drifting ones.
 * `extension/` is a Chromium extension (Manifest V3). On a meeting page it hooks
   `RTCPeerConnection` early, finds the audio tracks the page sends and receives, and
   turns each one into timestamped PCM with an `AudioWorklet`. When the page hides its
-  tracks it falls back to recording the whole tab through
+  tracks, the user can explicitly record tab playback through
   [`chrome.tabCapture`](https://developer.chrome.com/docs/extensions/reference/api/tabCapture).
 * The extension streams that audio to a small local program through
   [Chrome native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)
@@ -192,6 +192,20 @@ proof. Copy diagnostics shares the popup's content-free evidence/capability/tran
 model and excludes URLs, titles, identifiers, paths and media. Protocol publication
 does not make old apps adopt the rule; GNOME/Mac adoption is a separate change.
 
+## Browser compatibility
+
+The companion targets desktop Chromium 116 or later and requires the native hosts shipped
+by Cassini for GNOME or Mac. Each Chromium distribution needs its own native-host
+registration. Sandboxed browsers also need a working native-messaging bridge to the app.
+A working extension popup alone cannot confirm either connection. Firefox and Safari
+would require separate browser integrations.
+
+For calls implemented entirely with WebAudio or WASM, open the popup on the call tab
+and choose **Record the whole tab instead**. This records the stereo playback, including
+any alerts played by the tab. A microphone that the tab does not play back is excluded.
+For embedded calls, opening the meeting itself in a top-level tab allows Cassini to
+check its call evidence.
+
 ## browser companion popup
 
 The extension popup reports the active tab’s meeting-source readiness separately
@@ -210,8 +224,8 @@ The packaged-file self-check remains diagnostic and never gates page readiness.
 Run `node tests/popup.mjs` for the popup’s isolated Chromium interaction checks;
 `node --test extension/tests/popup-state.test.cjs` covers its evidence-to-status
 mapping, and `node --test extension/tests/popup-record.test.cjs` the app ask.
-Browser fixtures initiate capture through the trusted direct popup RPC; the
-product popup never uses it. The popup does not expose app auto-record policy,
+The popup asks the app to start separate-track recording. Its explicit whole-tab
+fallback starts and stops directly and records only sound played by the tab. The popup does not expose app auto-record policy,
 confirmed saved audio, or an app launcher:
 those need explicit app-backed APIs instead of inferred or simulated state.
 

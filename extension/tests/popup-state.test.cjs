@@ -282,3 +282,26 @@ test('an ended call says no call is in progress instead of offering to record it
     assert.doesNotMatch(view.description,/start recording this tab/i);
   }
 });
+
+test('withheld site access explains the required setting and removes the reload action',async()=>{
+ const {popupState}=await state;
+ const view=popupState(status([{tabId:7,state:'reloadRequired'}],{siteAccess:false}),tab);
+ assert.equal(view.reloadTabId,null);assert.match(view.title,/Allow Cassini/);
+ assert.match(view.description,/site access/);
+});
+
+test('an autoplay retry offers the meeting-page action and the fallback discloses microphone coverage',async()=>{
+ const {popupState}=await state;
+ const recording=status([],{recording:true,tabId:7,failedSources:['source'],audioBlocked:true});
+ assert.match(popupState(recording,tab).description,/Click in the meeting page/);
+ assert.match(popupState(status([]),tab).fallback.hint,/microphone is excluded/);
+});
+
+test('unverified outgoing audio explains the missing microphone provenance locally',async()=>{
+ const {popupState}=await state;
+ const result=status([{tabId:7,state:'ready'}],{tabEvidence:{tabId:7,unverifiedMicSenderObserved:true,
+   callEvidence:{state:'unknown',reason:'unverified'},captureCapability:{kind:'separated',assurance:'observed'}}});
+ const view=popupState(result,tab);
+ assert.equal(view.title,'Interactive session is unverified');
+ assert.match(view.description,/could not verify its microphone source/);
+});

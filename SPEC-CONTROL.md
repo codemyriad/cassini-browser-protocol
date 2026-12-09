@@ -282,7 +282,9 @@ walk is treated as shared-screen audio. A page opened
 before the update keeps its older MAIN hook; its readiness reply lacks hook
 revision 3 (0.2.28: WebAudio lineage; revision 2 was 0.2.27's display-share exclusion),
 so the relay reports it unavailable and the tab is `reloadRequired`
-rather than ready. Without the capability an app keeps sending
+rather than ready. Revision 4 (extension 0.2.43) requires observed microphone provenance for
+a local span. An existing processed microphone span can stay open through input mute,
+with muted PCM gated until microphone audio returns. Without the capability an app keeps sending
 `captureLocal: false` and records Me from its own microphone, as before.
 
 When an independent recording stops because its page/PCM path was lost, its stop
@@ -999,9 +1001,8 @@ reload refusals, relay policy, wire version and capabilities are unchanged.
 ## Status popup (extension 0.2.20)
 
 The browser companion popup displays active-tab source readiness independently
-from the native app-control connection. It has no mode controls; since extension
-0.2.30 its Start/Stop asks the app (see "Popup Start and Stop" below) and never
-uses the direct capture RPC, which remains available to isolated browser fixtures.
+from the native app-control connection. The separate-track Start/Stop asks the app (see "Popup Start and Stop" below).
+The whole-tab fallback uses the direct capture RPC.
 This is a presentation change, with no wire-version, capability, audio, or
 recording-policy change.
 
@@ -1031,10 +1032,9 @@ the popup does not infer or fabricate them.
 ## Popup Start and Stop (`popup-record-v1`, extension 0.2.30, D-983)
 
 The popup offers **Start recording** for the browser-owned current tab and, while
-that tab is recording or starting, **Stop recording**. The popup never records by
-itself: it asks the connected app, which applies its own manual Record/Stop rules
+that tab is recording or starting, **Stop recording**. For separate tracks the popup asks the connected app, which applies its own manual Record/Stop rules
 (capture choices, Library entry, manual-Stop memory, native ownership) and acts
-through its ordinary control `command`. Whole-tab capture is not offered.
+through its ordinary control `command`. The explicit whole-tab fallback uses a separate browser action.
 
 Hello advertises `popup-record-v1`. An adopting app opts in on each control
 connection, after hello, with `{"type":"recordRequests","enabled":true}`; the
@@ -1251,7 +1251,7 @@ framework paths are exercised only by trusted extension test fixtures. No AudioN
 hooks, page-audio capture or app policy/timer implementation. Native protocol is
 unchanged; old consumers get no callSignals without configure.
 
-D74 supersedes D73's graph-capture proposal. A site with one mixed remote feed
+D74 supersedes D73's graph-capture proposal. Under D74, a site with a reviewed mixed-audio descriptor
 (D74 examples: Teams and WhatsApp Web Audio) is SIGNAL-ONLY: the extension records
 no audio from that site. It reports positive call lifecycle evidence; the app
 records Others from system audio and its own independently selected microphone.
@@ -1465,6 +1465,9 @@ progress belong to the same current browser document and frame. The producer's
 `webrtc-interactive` adapter version `2` denotes this revised rule; the private
 native snapshot is version 2 and older snapshot versions cannot grant admission.
 No hostname/label registry or SDP/server-identity join supplies evidence or routing.
+For this generic adapter, `separated` identifies the existing per-receiver RTP capture
+route. A receiver may itself contain mixed speakers. A Teams topology fixture describes
+one observed call and does not register a D74 mixed-site adapter.
 
 ### Qualification and negotiation
 
