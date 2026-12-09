@@ -20,7 +20,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {joinNextcloudTalk,talkMediaState} from '../scenarios/nextcloud-talk.mjs';
 import {openPopupForTab,recheckPopup} from './support/popup-check.mjs';
-import {installRtcTopologyProbe} from './rtc-topology-probe.mjs';
+import {installRtcTopologyProbe,waitRtcTopology} from './rtc-topology-probe.mjs';
 
 const {chromium} = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -317,10 +317,14 @@ try {
     await joinNextcloudTalk(page, {url: callURL, name, muted: false});
   }
 
-  await until(async () => {
-    const state = await talkMediaState(meeting);
-    return state.remoteAudio >= 4 && state;
-  }, 'four real Talk remote audio sources', 45000);
+  // Independent WebRTC proof that Talk is receiving live RTP from all 4 remote peers,
+  // obtained before asserting any extension inventory or issuing a Start.
+  const initialTopology = await waitRtcTopology(meeting, {receivingPeers: 4, timeout: 45000});
+  const mediaState = await talkMediaState(meeting);
+  recordTransition('rtcTopologyReady', {
+    peerCount: initialTopology.length,
+    remoteAudioDom: mediaState.remoteAudio,
+  });
 
   const row = await until(() => inventory().find(m => m.sourceCount >= 4 && m.heard === true),
     'extension detects all 4 remote Talk peers with RTP evidence', 30000);
@@ -609,6 +613,7 @@ try {
     withdrawalCount,
     controlEpochs: controlEpoch,
     pageErrorCount: pageErrors.length,
+    finalCollector: meeting && !meeting.isClosed() ? await readCollector(meeting).catch(() => null) : null,
   };
   report.transitions = transitions;
   await writeFile(path.join(root, 'artifacts', artifactName), JSON.stringify(report, null, 2));
