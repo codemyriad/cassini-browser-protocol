@@ -1817,6 +1817,17 @@ the legacy `heard` latch. Its accepted cost: a remote side that has gone silent
 (or left without closing the transport) keeps an interactive session active for
 at most 30 s plus the withdrawal bounds while the local microphone sends.
 
+#### Open-popup verdict mirroring (extension 0.2.43, D-1363)
+
+When the extension finalizes a verified `callSignals` snapshot for the app, it
+mirrors each tab's finalized verdict (`callEvidence` and `remoteAudio`, bound to
+that tab's current Chrome `browserDocumentId`) into its local popup cache and
+notifies open popup ports only when a tab's verdict or capture capability
+actually changes. An open popup therefore updates automatically when same-call
+qualifying evidence withdraws or returns without re-reading the page, reloading,
+rejoining, or relaxing admission proof; unchanged active renewals do not emit
+extra popup notifications.
+
 ### Three namespaces and the wire mapping
 
 These identifiers are opaque1..200 UTF-8 bytes and MUST NOT be interchanged:

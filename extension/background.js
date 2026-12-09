@@ -201,8 +201,30 @@ async function readParticipants(tabId) {
   } catch { return []; }
 }
 const ON_DEMAND_CONNECT_MS = 2000;
-// The last open/Check-again reading of each tab's call evidence, bound to the document it came from.
+// The last open/Check-again or finalized verified-signal reading of each tab's call evidence,
+// bound to the Chrome document it came from.
 const evidenceChecks = new Map();
+function recordEvidenceSnapshot(snapshot) {
+  if (!snapshot || !Array.isArray(snapshot.tabs)) return;
+  let changed = false;
+  for (const row of snapshot.tabs) {
+    const current = mainFrame(row.tabId);
+    if (!current || current.browserDocumentId !== row.documentGeneration) continue;
+    const previous = evidenceChecks.get(row.tabId);
+    const next = {document: current.browserDocumentId, row: {callEvidence: row.callEvidence, remoteAudio: row.remoteAudio}};
+    if (previous?.document !== next.document ||
+        previous.row.callEvidence?.state !== next.row.callEvidence?.state ||
+        previous.row.callEvidence?.reason !== next.row.callEvidence?.reason ||
+        previous.row.callEvidence?.callGeneration !== next.row.callEvidence?.callGeneration ||
+        previous.row.remoteAudio !== next.row.remoteAudio) {
+      evidenceChecks.delete(row.tabId);
+      evidenceChecks.set(row.tabId, next);
+      changed = true;
+    }
+  }
+  while (evidenceChecks.size > 100) evidenceChecks.delete(evidenceChecks.keys().next().value);
+  if (changed && popupPorts.size) notifyPopups();
+}
 async function connectTabOnDemand(tabId) {
   const live = () => { const frame = mainFrame(tabId); return !!frame && !frame.obsolete && frame.relayAlive === true; };
   // A capture or Start in progress already owns this tab's relay; never delay its status.
@@ -1311,7 +1333,12 @@ const controlCapabilities = ["independent-sessions-v1", "call-evidence-v1", "pag
 const appControl = new AppControl({
   changed: () => { pruneRecordRequests(); notifyPopups(); },
   runtime: chrome.runtime, alarms: chrome.alarms, busy: startBusy, capabilities: controlCapabilities, signalSnapshot:options=>options.verified?genericProducer.snapshot(options):signalProducer.snapshot(), identity: () => ({extensionVersion,extensionInstance,...companionDiagnostics}), cancelPending: cancelPendingStart,
-  signalFinalize:(value,options)=>options.verified?genericProducer.finalize(value):value,
+  signalFinalize:(value,options)=>{
+    if (!options.verified) return value;
+    const finalized = genericProducer.finalize(value);
+    recordEvidenceSnapshot(finalized);
+    return finalized;
+  },
   snapshot: async options => { await recovery; return [await meetings(options), controlStatus()]; },
   command: controlCommand
 });
