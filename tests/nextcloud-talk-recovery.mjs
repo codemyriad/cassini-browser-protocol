@@ -547,7 +547,10 @@ try {
   const finalManifest = JSON.parse(await readFile(path.join(directory, 'session.json'), 'utf8'));
   const remoteTracks = finalManifest.tracks.filter(t => t.kind === 'remote');
   const localTracks = finalManifest.tracks.filter(t => t.kind === 'local');
-  assert.equal(finalManifest.state, 'completed');
+  // Phase 2 intentionally mutes all 4 remote peers for 40 s, so the host fixture
+  // legitimately classifies that long silence gap as state='interrupted', problemKind='gap'.
+  assert.ok(finalManifest.state === 'completed' || (finalManifest.state === 'interrupted' && finalManifest.problemKind === 'gap'),
+    `unexpected final manifest state=${finalManifest.state} problemKind=${finalManifest.problemKind}`);
   assert.equal(remoteTracks.length, 4, 'saved recording must contain 4 remote tracks');
   assert.equal(localTracks.length, 1, 'saved recording must contain 1 local track');
 
@@ -556,25 +559,44 @@ try {
   assert.equal(postStopPopup.recordAction, 'start');
   assert.equal(postStopPopup.recordDisabled, false, 'manual Start must remain enabled after Stop without reload');
 
-  // Mute again after Stop: unverified popup must still keep manual Start enabled.
+  // Mute again after Stop: the already-open popup must update automatically (without clicking Check again)
+  // to unverified while keeping manual Start enabled.
   await setTalkMuted(meeting, true);
-  await controlEvent(() => {
-    const last = events.filter(e => e.type === 'callSignals').at(-1);
-    return last && last.tabs.some(t => t.tabId === targetTabId && t.callEvidence.state === 'unknown');
-  }, 'unverified after post-stop mute', 15000);
-  const postStopMutedPopup = await inspectPopup(popup);
+  await popup.getByRole('heading', {name: 'Interactive session is unverified', exact: true}).waitFor({timeout: 15000});
+  const postStopMutedPopup = await popup.evaluate(() => ({
+    status: document.getElementById('status')?.textContent || null,
+    recordHidden: document.getElementById('record')?.hidden ?? null,
+    recordDisabled: document.getElementById('record')?.disabled ?? null,
+    recordAction: document.getElementById('record')?.dataset?.action || null,
+  }));
   assert.equal(postStopMutedPopup.status, 'Interactive session is unverified');
   assert.equal(postStopMutedPopup.recordAction, 'start');
   assert.equal(postStopMutedPopup.recordDisabled, false, 'manual Start must remain enabled while unverified');
+
+  // Unmute again after Stop: the already-open popup must recover automatically to active
+  // on the same call without reload, rejoin, or manual Check again.
+  await setTalkMuted(meeting, false);
+  await popup.getByRole('heading', {name: 'Interactive media session detected', exact: true}).waitFor({timeout: 15000});
+  const postStopRecoveredPopup = await popup.evaluate(() => ({
+    status: document.getElementById('status')?.textContent || null,
+    recordHidden: document.getElementById('record')?.hidden ?? null,
+    recordDisabled: document.getElementById('record')?.disabled ?? null,
+    recordAction: document.getElementById('record')?.dataset?.action || null,
+  }));
+  assert.equal(postStopRecoveredPopup.status, 'Interactive media session detected');
+  assert.equal(postStopRecoveredPopup.recordAction, 'start');
+  assert.equal(postStopRecoveredPopup.recordDisabled, false);
   report.phases.manualAfterStop = {
     savedState: finalManifest.state,
+    problemKind: finalManifest.problemKind ?? null,
     remoteTrackCount: remoteTracks.length,
     localTrackCount: localTracks.length,
     minTrackSec: Math.round(Math.min(...finalManifest.tracks.map(t => t.frames / t.sampleRate)) * 10) / 10,
     postStopPopup,
     postStopMutedPopup,
+    postStopRecoveredPopup,
   };
-  report.cases.push('post-stop popup keeps verified detection and manual Start without reload');
+  report.cases.push('post-stop open popup automatically tracks mute withdrawal and same-call recovery with manual Start enabled');
 
   // Phase 8: Navigation to a different room -> no state borrowed across navigation.
   phase = 'navigation';
