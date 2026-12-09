@@ -505,6 +505,35 @@ test('a mixed Me span survives input mute and gates the shared audio during mute
  assert.equal(me.enabled(),true);assert.deepEqual(f.captures,[me]);
 }));
 
+test('a worker-processed microphone keeps Me lineage, gates PCM on input mute, and excludes display/synthetic/split workers',()=>fixture(async f=>{
+ const [mic]=(await f.navigator.mediaDevices.getUserMedia({audio:true})).getAudioTracks();
+ const [screen]=(await f.navigator.mediaDevices.getDisplayMedia({audio:true,video:true})).getAudioTracks();
+ const synthetic=new f.Track({id:'synthetic',label:'Oscillator',kind:'audio',readyState:'live',enabled:true,muted:false});
+ const workerMic=new f.Worker(),workerScreen=new f.Worker(),workerSynth=new f.Worker(),workerSplitIn=new f.Worker(),workerSplitOut=new f.Worker();
+ const micProc=new f.MediaStreamTrackProcessor({track:mic}),micGen=new f.MediaStreamTrackGenerator({kind:'audio'});
+ workerMic.postMessage({in:micProc.readable,out:micGen.writable},{transfer:[micProc.readable,micGen.writable]});
+ const screenProc=new f.MediaStreamTrackProcessor({track:screen}),screenGen=new f.MediaStreamTrackGenerator({kind:'audio'});
+ workerScreen.postMessage({in:screenProc.readable,out:screenGen.writable},{transfer:[screenProc.readable,screenGen.writable]});
+ const synthProc=new f.MediaStreamTrackProcessor({track:synthetic}),synthGen=new f.MediaStreamTrackGenerator({kind:'audio'});
+ workerSynth.postMessage({in:synthProc.readable,out:synthGen.writable},{transfer:[synthProc.readable,synthGen.writable]});
+ const splitProc=new f.MediaStreamTrackProcessor({track:mic.clone()}),splitGen=new f.MediaStreamTrackGenerator({kind:'audio'});
+ workerSplitIn.postMessage({in:splitProc.readable},[splitProc.readable]);
+ workerSplitOut.postMessage({out:splitGen.writable},[splitGen.writable]);
+ f.peer.senders=[micSender(micGen),micSender(screenGen),micSender(synthGen),micSender(splitGen)];
+ f.render(screenGen);
+ await f.start('worker-lineage',{captureLocal:true,sourceOutcomes:true});
+ assert.equal(f.captures.length,1,'only the worker-processed microphone is recorded as Me');
+ const me=f.captures[0];
+ assert.equal(me.kind,'local');
+ assert.equal(me.enabled(),true);
+ mic.enabled=false;await f.scan();
+ assert.equal(me.enabled(),false,'muting the input microphone gates worker-generator PCM');
+ assert.equal(me.stopped,false,'the Me span survives input mute');
+ mic.enabled=true;await f.scan();
+ assert.equal(me.enabled(),true,'unmuting resumes PCM on the same Me span');
+ assert.deepEqual(f.captures,[me]);
+}));
+
 test('a failed span stop reports the affected source rather than dropping source identity',()=>fixture(async f=>{
  const remote=f.remote();await f.tick();remote.packets=10;await f.tick();
  await f.start('stop-fail',{sourceOutcomes:true});

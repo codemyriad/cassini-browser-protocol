@@ -129,26 +129,52 @@
     return false;
   }
   // --- WebAudio & media lineage tracking ---
-  // WebAudio lineage, the same rules as the native collector's (rtc-evidence.js): a
-  // MediaStreamAudioDestinationNode output carries what its graph's sources reach through
-  // successful AudioNode connections. AudioParam modulation carries nothing.
+  // WebAudio and Worker pipeline lineage, matching the native collector's (rtc-evidence.js):
+  // a MediaStreamAudioDestinationNode output carries what its graph's sources reach through
+  // successful AudioNode connections (AudioParam modulation carries nothing), and an audio
+  // MediaStreamTrackGenerator carries what a dedicated Worker received via transferred
+  // MediaStreamTrackProcessor readables alongside that generator's writable.
   const capturedMicrophones = new WeakSet();
   const audioSources = new WeakMap(), audioInputs = new WeakMap(), audioOutputs = new WeakMap(), audioOutputTracks = new WeakMap();
+  const processorTracks = new WeakMap(), generatorSinks = new WeakMap(), workerSources = new WeakMap(), generatorWorkers = new WeakMap();
   // A muted input can retain an existing span, but cannot open a mixed span or pass PCM.
   function microphoneSource(track, existing) {
     if (capturedDisplay(track)) return false;
     if (capturedMicrophones.has(sourceRoot(track))) return true;
     const reach = audioReach(track);
-    return reach?.microphone || (existing && reach?.connectedMic);
+    return !!(reach?.microphone || (existing && reach?.connectedMic));
   }
   const isAudioNode = value => typeof AudioNode === "function" && value instanceof AudioNode;
   // A microphone overrides display exclusion only while it is live, enabled and unmuted, its
   // context renders, and it reaches the output through port 0 (output 0 into input 0), as in
   // the collector. Shared-screen audio counts through any port: excluding it errs toward safety.
   const audibleMicrophone = track => track?.readyState === "live" && track.enabled === true && track.muted !== true;
+  function workerReach(worker, depth, memo) {
+    if (depth > 8) return { microphone: false, connectedMic: false, display: true, preview: false };
+    if (memo.has(worker)) return memo.get(worker) || { microphone: false, connectedMic: false, display: false, preview: false };
+    memo.set(worker, null);
+    const reach = { microphone: false, connectedMic: false, display: false, preview: false };
+    const fed = workerSources.get(worker);
+    if (fed) {
+      for (const input of fed.tracks) {
+        const nested = audioReach(input, depth + 1, memo);
+        const inputRoot = sourceRoot(input);
+        if (input.readyState === "live" && (capturedMicrophones.has(inputRoot) || nested?.connectedMic)) reach.connectedMic = true;
+        if (audibleMicrophone(input) && (capturedMicrophones.has(inputRoot) || nested?.microphone)) reach.microphone = true;
+        if (capturedDisplay(input) || nested?.display) reach.display = true;
+        if (knownReceiverRoots.has(inputRoot) || knownLocalTracks.has(inputRoot) || nested?.preview) reach.preview = true;
+      }
+    }
+    memo.set(worker, reach);
+    return reach;
+  }
   function audioReach(track, depth = 0, memo = new Map()) {
-    const output = audioOutputTracks.get(sourceRoot(track)) || audioOutputTracks.get(track);
-    if (!output) return null;
+    const root = sourceRoot(track);
+    const output = audioOutputTracks.get(root) || audioOutputTracks.get(track);
+    if (!output) {
+      const worker = generatorWorkers.get(root) || generatorWorkers.get(track);
+      return worker ? workerReach(worker, depth, memo) : null;
+    }
     // A graph too deep or too wide to walk is unknown: treated as shared-screen audio, never Me.
     if (depth > 8) return { microphone: false, display: true };
     if (memo.has(output)) return memo.get(output) || { microphone: false, display: false };
@@ -271,6 +297,102 @@
           audioInputs.set(edge.to, inputs.filter(e => !(e.from === this && e.output === edge.output && e.input === edge.input)));
         }
         audioOutputs.set(this, outputs.filter(e => !removed(e)));
+      } catch {}
+      return result;
+    };
+  }
+  const ownData = (value, key) => {
+    const entry = Object.getOwnPropertyDescriptor(value, key);
+    return entry && Object.prototype.hasOwnProperty.call(entry, "value") ? entry.value : undefined;
+  };
+  const readableLocked = Object.getOwnPropertyDescriptor(globalThis.ReadableStream?.prototype || {}, "locked")?.get;
+  const writableLocked = Object.getOwnPropertyDescriptor(globalThis.WritableStream?.prototype || {}, "locked")?.get;
+  const streamLocked = value => {
+    if (readableLocked) try { return Reflect.apply(readableLocked, value, []); } catch {}
+    if (writableLocked) try { return Reflect.apply(writableLocked, value, []); } catch {}
+    return typeof value?.locked === "boolean" ? value.locked : null;
+  };
+  const feedWorker = (worker, track) => {
+    let fed = workerSources.get(worker);
+    if (!fed) { fed = { tracks: [] }; workerSources.set(worker, fed); }
+    if (fed.tracks.includes(track)) return;
+    if (fed.tracks.length >= 16) fed.tracks = fed.tracks.filter(t => t.readyState !== "ended");
+    if (fed.tracks.length < 16) fed.tracks.push(track);
+  };
+  if (typeof globalThis.MediaStreamTrackProcessor === "function") {
+    globalThis.MediaStreamTrackProcessor = new Proxy(globalThis.MediaStreamTrackProcessor, {
+      construct(target, args, newTarget) {
+        const options = args.length > 0 ? args[0] : undefined;
+        if (options && (typeof options === "object" || typeof options === "function")) {
+          let track, size, read = false;
+          try { track = ownData(options, "track"); size = ownData(options, "maxBufferSize"); read = true; } catch {}
+          if (read && track !== undefined) {
+            const clean = Object.create(null);
+            clean.track = track;
+            if (size !== undefined) clean.maxBufferSize = size;
+            const processor = Reflect.construct(target, [clean], newTarget);
+            try {
+              if (track?.kind === "audio" && processor?.readable) processorTracks.set(processor.readable, track);
+            } catch {}
+            return processor;
+          }
+        }
+        return Reflect.construct(target, args, newTarget);
+      }
+    });
+  }
+  if (typeof globalThis.MediaStreamTrackGenerator === "function") {
+    globalThis.MediaStreamTrackGenerator = new Proxy(globalThis.MediaStreamTrackGenerator, {
+      construct(target, args, newTarget) {
+        const generator = Reflect.construct(target, args, newTarget);
+        try {
+          if (generator?.kind === "audio" && generator.writable) generatorSinks.set(generator.writable, generator);
+        } catch {}
+        return generator;
+      }
+    });
+  }
+  const workerPrototype = globalThis.Worker?.prototype;
+  if (typeof workerPrototype?.postMessage === "function") {
+    const workerPost = workerPrototype.postMessage;
+    workerPrototype.postMessage = function (...args) {
+      let callArgs = args, copy = null, before = null;
+      try {
+        const options = args.length > 1 ? args[1] : undefined;
+        let given;
+        if (Array.isArray(options)) given = options;
+        else if (options && typeof options === "object") {
+          given = ownData(options, "transfer");
+          if (!Array.isArray(given)) given = undefined;
+        }
+        const length = given ? ownData(given, "length") : undefined;
+        if (Number.isSafeInteger(length) && length >= 0 && length <= 256) {
+          const items = [];
+          let complete = true;
+          for (let i = 0; i < length; i++) {
+            const entry = Object.getOwnPropertyDescriptor(given, i);
+            if (!entry || !Object.prototype.hasOwnProperty.call(entry, "value")) { complete = false; break; }
+            items.push(entry.value);
+          }
+          if (complete) {
+            before = items.map(streamLocked);
+            const clean = Object.create(null);
+            clean.transfer = items;
+            callArgs = [args[0], Array.isArray(options) ? items : clean];
+            copy = items;
+          }
+        }
+      } catch { callArgs = args; copy = null; }
+      const result = Reflect.apply(workerPost, this, callArgs);
+      if (copy) try {
+        for (let i = 0; i < copy.length; i++) {
+          const item = copy[i];
+          if (before[i] !== false || streamLocked(item) !== true) continue;
+          const track = processorTracks.get(item);
+          if (track) { feedWorker(this, track); continue; }
+          const generator = generatorSinks.get(item);
+          if (generator) generatorWorkers.set(generator, this);
+        }
       } catch {}
       return result;
     };
