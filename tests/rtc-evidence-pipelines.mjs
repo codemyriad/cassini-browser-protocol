@@ -5,15 +5,25 @@
 // encoded writable of a sender that has no track (WASM encoder). These are
 // controlled models of that structure, not a live Meet session or app admission.
 import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
 import {createServer} from 'node:http';
 import {generateKeyPairSync,createHash} from 'node:crypto';
 import {cp,mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
 import os from 'node:os';import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {eventValue} from './support/event-value.mjs';
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE||'playwright');
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const temporary=await mkdtemp(path.join(os.tmpdir(),'cassini-rtc-pipelines-'));
-const server=createServer((request,response)=>{response.setHeader('Content-Type','text/html');response.end('<!doctype html><title>Worker pipeline fixture</title>');});
+const server=createServer(async(request,response)=>{
+  if(request.url==='/capture.js'||request.url==='/pcm-worklet.js'){
+    response.setHeader('Content-Type','text/javascript');
+    response.end(await readFile(path.join(root,'extension',request.url.slice(1))));
+    return;
+  }
+  response.setHeader('Content-Type','text/html');
+  response.end('<!doctype html><title>Worker pipeline fixture</title>');
+});
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const positive=['encoded-sender','lowpass-generator','encoded-worker-overflow'];
 const negative=['encoded-split-workers','encoded-synthetic-processor','encoded-disabled-mic','generator-synthetic-processor','main-thread-pipe','getter-transfer-list'];
@@ -110,6 +120,38 @@ try{
           assert.deepEqual(await page.evaluate(()=>({ended:fixtureWatch.ended,live:fixtureWatch.live.map(track=>track.readyState)})),{ended:false,live:['live','live']},fixture);
           console.log('PASS worker pipeline overflow:',fixture,'— a worker past its microphone bound never ends the episode while a microphone it holds is live');
           continue;
+        }
+        if(fixture==='lowpass-generator'){
+          // Qualified worker-generator topology must also emit local audio with captureLocal: true.
+          const packets=[],errors=[],received=new EventEmitter();
+          await page.exposeFunction('recordPacket',packet=>{packets.push(packet);received.emit('packet')});
+          await page.exposeFunction('recordFailure',message=>errors.push(message));
+          await page.evaluate(()=>{
+            window.fixtureReady=false;window.fixtureStopped=false;
+            window.addEventListener('message',async event=>{
+              if(event.source!==window||event.data?.channel!=='cassini-page')return;
+              const message=event.data;
+              if(message.type==='packet'){
+                await window.recordPacket(message.packet);
+                window.postMessage({channel:'cassini-control',type:'ack',token:'fixture',request:message.request},'*');
+              }else if(message.type==='ready')window.fixtureReady=true;
+              else if(message.type==='stopped')window.fixtureStopped=true;
+              else if(['error','warning'].includes(message.type))window.recordFailure(message.type);
+            });
+            window.postMessage({channel:'cassini-control',type:'start',token:'fixture',captureLocal:true,origin:Date.now(),
+              moduleURL:location.origin+'/capture.js',workletURL:location.origin+'/pcm-worklet.js'},'*');
+          });
+          await page.waitForFunction(()=>window.fixtureReady,null,{timeout:30000});
+          const pcmBytes=id=>packets.filter(p=>p.type==='audio'&&p.id===id).reduce((sum,p)=>sum+Buffer.from(p.pcm,'base64').length,0);
+          await eventValue(changed=>{received.on('packet',changed);return()=>received.off('packet',changed)},()=>{
+            const tracks=packets.filter(p=>p.type==='track');
+            const local=tracks.find(p=>p.kind==='local'),remote=tracks.find(p=>p.kind==='remote');
+            return local&&remote&&pcmBytes(local.id)>0&&pcmBytes(remote.id)>0;
+          },{label:'local and remote worker-generator audio',timeout:30000});
+          await page.evaluate(()=>window.postMessage({channel:'cassini-control',type:'stop',token:'fixture'},'*'));
+          await page.waitForFunction(()=>window.fixtureStopped,null,{timeout:30000});
+          assert.deepEqual(errors,[],'worker-generator capture emitted no errors or warnings');
+          console.log('PASS worker pipeline capture:',fixture,'— captureLocal emits local and remote audio');
         }
         // The captured endpoint is the microphone: closing every peer and ending it ends the episode.
         await page.evaluate(()=>{for(const pc of fixturePeers)pc.close();fixtureMic.stop()});
