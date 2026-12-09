@@ -63,7 +63,7 @@ function fixture(){
     async getStats(){
       if(this.pending)await this.pending;
       const report=new Report([['in',{id:'in',type:'inbound-rtp',kind:'audio',packetsReceived:this.packets,timestamp:origin+now-this.age}]]);
-      for(let i=0;i<this.extraRows;i++)report.set(i,{type:'candidate-pair'});
+      for(let i=0;i<this.extraRows;i++)report.set(i,this.unrelatedRows ? {type:'candidate-pair'} : {id:'extra-'+i,type:'inbound-rtp',kind:'audio'});
       return report;
     }
   }
@@ -495,7 +495,9 @@ test('root overflow waits for native teardown and reclaims ended lineage for a n
 test('stats overflow stays latched until closed transports and the qualified capture end',async()=>{
  const f=fixture(),original=await f.peer();
  assert.equal(await qualifies(f,original),true);
- original.receiver.extraRows=128;
+ original.receiver.extraRows=128;original.receiver.unrelatedRows=true;
+ await f.tick([original]);assert.equal(f.read().cohortQualified,true);
+ original.receiver.unrelatedRows=false;
  await f.tick([original]);assert.equal(f.read().cohortQualified,false);
  original.receiver.extraRows=0;
  assert.equal(await qualifies(f,original),false);
@@ -526,8 +528,8 @@ test('large connected peers expose late active audio slots but withhold admissio
   const value=f.read();
   assert.equal(value.sourceCount,direction==='recvonly'?64:1,direction);
   assert.equal(value.receivedPeers,1,direction);assert.equal(value.capturedSendingPeers,1,direction);
-  assert.equal(value.cohortQualified,false,direction);assert.equal(value.samePeerCount,0);
-  p.pc.slots.splice(0,64);assert.equal(await qualifies(f,p),false,'shrinking in place cannot admit the call');
+  assert.equal(value.cohortQualified,direction==='inactive',direction);assert.equal(value.samePeerCount,direction==='inactive'?1:0);
+  p.pc.slots.splice(0,64);assert.equal(await qualifies(f,p),direction==='inactive','only excess active audio latches overflow');
  }
 });
 
@@ -598,7 +600,7 @@ test('a live sender without native mic lineage sets only a content-free diagnost
  generated.pc.slots[0].currentDirection='sendonly';
  for(let i=0;i<64;i++)addSlot(f,generated,'inactive');
  assert.equal(f.read().unverifiedMicSenderObserved,true,'over-bound observation can still explain an unrooted sender');
- assert.equal(f.read().cohortQualified,false);
+ assert.equal(f.read().cohortQualified,true,'inactive slots do not withdraw independent qualified evidence');
 });
 
 test('address fences preserve live qualified captures as overflow teardown witnesses',async()=>{
@@ -738,4 +740,27 @@ test('receive-hold conformance vectors',async()=>{
       assert.equal(f.read().cohortQualified,step.expect,`${vector.name} tick ${index}`);
     }
   }
+});
+
+test('idle documents retain the native stream and stats property shapes',async()=>{
+ const f=fixture();
+ assert.equal('then' in f.context.MediaStream.prototype,false);
+ assert.equal('then' in f.context.RTCStatsReport.prototype,false);
+ const p=await f.peer();
+ assert.equal(p.pc.constructor,f.context.RTCPeerConnection);
+ assert.equal('then' in f.context.RTCStatsReport.prototype,false);
+ await f.tick([p]);await f.tick([p]);
+ assert.equal(f.read().cohortQualified,true);
+});
+
+test('frozen promises and pre-existing prototype then properties withhold evidence without throwing',async()=>{
+ const f=fixture();
+ Object.defineProperty(f.context.MediaStream.prototype,'then',{value:42,configurable:true});
+ const stream=await f.context.navigator.mediaDevices.getUserMedia({audio:true});
+ assert.equal(stream.then,42,'existing prototype then is untouched');
+ const frozen=Object.freeze(Promise.resolve());
+ const f2=fixture();
+ f2.context.RTCPeerConnection.prototype.setRemoteDescription=()=>frozen;
+ const p=await f2.peer();
+ assert.doesNotThrow(()=>p.pc.setRemoteDescription({type:'answer',sdp:''}));
 });

@@ -28,15 +28,28 @@
   // Native promise values must not inherit a page-installed thenable hook:
   // otherwise a page can substitute a synthetic stream or mutate stats before
   // our captured callback runs. These interfaces have no native then member.
-  for (const prototype of [Stream?.prototype,Stats?.prototype]) if(prototype)
-    define(prototype,'then',{value:undefined});
+  // Install each guard only when observing that API. If a site already uses the
+  // property, leave its API semantics alone and withhold that evidence.
+  const guardValues = prototype => {
+    let guarded = false;
+    return () => {
+      if (guarded) return true;
+      try {
+        if (!prototype || 'then' in prototype) return false;
+        define(prototype,'then',{value:undefined});
+        guarded = true;
+      } catch { return false; }
+      return true;
+    };
+  };
+  const guardStreams=guardValues(Stream?.prototype), guardReports=guardValues(Stats?.prototype);
   // Promise.prototype.then normally consults page-mutable @@species. Give
   // this invocation a private constructor with a fixed species, then restore
   // the API promise's own descriptor without invoking its inherited getter.
   const thenConstructor=create(null);define(thenConstructor,species,{value:NativePromise});freeze(thenConstructor);
   const then=(promise,yes,no)=>{
     const previous=descriptor(promise,'constructor');
-    define(promise,'constructor',{value:thenConstructor,configurable:true});
+    try{define(promise,'constructor',{value:thenConstructor,configurable:true})}catch{return}
     try{return call(promiseThen,promise,[yes,no])}
     finally{if(previous)define(promise,'constructor',previous);else deleteProperty(promise,'constructor')}
   };
@@ -56,7 +69,7 @@
     streamTracks=method(Stream?.prototype,'getAudioTracks'), clone=method(Track?.prototype,'clone'),
     streamClone=method(Stream?.prototype,'clone'), trackLabel=getter(Track?.prototype,'label');
   const clock=performance, nativeNow=clock.now, origin=clock.timeOrigin,
-    nativeTimeout=setTimeout, nativeClear=clearTimeout, nativeInterval=setInterval,
+    nativeTimeout=setTimeout, nativeClear=clearTimeout, nativeInterval=setInterval, nativeClearInterval=globalThis.clearInterval,
     locationObject=location, href=getter(locationObject,'href'), uuid=crypto.randomUUID, cryptoObject=crypto;
   const now=()=>call(nativeNow,clock), cancel=id=>call(nativeClear,timerTarget,[id]);
   // Capture the receiver of timer calls too: page replacement of globalThis
@@ -279,8 +292,10 @@
     }
   };
   const record=pc=>{for(let i=0;i<peers.length;i++)if(peers[i].pc===pc)return peers[i];return null};
+  let samplingTimer;
   const register=pc=>{
     refresh();if(record(pc))return;
+    if(!samplingTimer)samplingTimer=call(nativeInterval,timerTarget,[sample,1000]);
     if(terminal()){generation++;reset()}
     // Retire closed objects before applying the bound. Qualified endpoints keep
     // the minimal terminal references until a native new-session boundary.
@@ -296,7 +311,9 @@
   const capture=globalThis.navigator.mediaDevices;
   const gum=capture?.getUserMedia;
   if(gum&&streamTracks)capture.getUserMedia=function(){
+    const observe=guardStreams();
     const promise=call(gum,this,arguments);
+    if(!observe)return promise;
     then(promise,stream=>{
       try{const tracks=call(streamTracks,stream);for(let i=0;i<tracks.length;i++)if(live(tracks[i]))rememberRoot(tracks[i])}catch{}
     },()=>{});
@@ -482,6 +499,7 @@
     };
   }
   const Wrapped=new Proxy(PC,{construct(target,args,newTarget){const pc=construct(target,args,newTarget);register(pc);return pc}});
+  define(PC.prototype,'constructor',{value:Wrapped,writable:true,configurable:true});
   globalThis.RTCPeerConnection=Wrapped;
   if(globalThis.webkitRTCPeerConnection===PC)globalThis.webkitRTCPeerConnection=Wrapped;
   const remote=method(PC.prototype,'setRemoteDescription');
@@ -498,9 +516,15 @@
     try{then(read(),finish,()=>finish(null))}catch{finish(null)}
   });
   const find=(entries,object)=>{for(let i=0;i<entries.length;i++)if(entries[i].object===object)return entries[i];return null};
-  const samples=reports=>{
+  const samples=(reports,expectedType)=>{
     const result=list();
-    try{call(statsEach,reports,[report=>{if(result.length<128)add(result,report);else overflow=true}])}catch{return result}
+    try{
+      call(statsEach,reports,[report=>{
+        if(data(report,'type')!==expectedType||(data(report,'kind')??data(report,'mediaType'))!=='audio')return;
+        if(result.length<128)add(result,report);
+        else overflow=true;
+      }]);
+    }catch{/* An unavailable native report supplies no further samples. */}
     return result;
   };
   // Allow up to 5 ms negative skew from performance.now() timer coarsening vs RTCStatsReport.timestamp.
@@ -510,15 +534,17 @@
     try{
       const slots=call(transceivers,pc);
       if(slots.length<=64)return slots;
-      overflow=true;
+      if(slots.length>512)overflow=true;
+      let relevant=0;
       // Preserve source observation on large calls. Prefer live duplex slots,
       // then fill each direction's remaining endpoint budget independently.
       const inbound=list(),outbound=list();
-      for(let i=0;i<slots.length&&i<512&&result.length<64;i++){
+      for(let i=0;i<slots.length&&i<512;i++){
         const slot=slots[i],receiver=get(transceiverReceiver,slot),sender=get(transceiverSender,slot);
         const incoming=receive(pc,receiver,get(receiverTrack,receiver),slot);
         const outgoing=sending(pc,sender,get(senderTrack,sender),slot,diagnostic);
-        if(incoming&&outgoing)add(result,slot);
+        if((incoming||outgoing)&&++relevant>64)overflow=true;
+        if(incoming&&outgoing){if(result.length<64)add(result,slot)}
         else if(incoming&&inbound.length<64)add(inbound,slot);
         else if(outgoing&&outbound.length<64)add(outbound,slot);
       }
@@ -550,6 +576,12 @@
   async function sample(){
     if(sampling)return;sampling=true;refresh();const stamp=generation,current=++pass;
     try{
+      if(nativeClearInterval){
+        let open=false;
+        for(let i=0;i<peers.length;i++)if(!closed(peers[i].pc)){open=true;break}
+        if(!open){call(nativeClearInterval,timerTarget,[samplingTimer]);samplingTimer=null;return}
+      }
+      if(!guardReports())return;
       const tasks=list();
       for(let i=0;i<peers.length;i++){
         const entry=peers[i];if(entry.generation!==stamp||!connected(entry.pc))continue;
@@ -577,11 +609,11 @@
         if(state&&state.track!==task.track){state.track=task.track;state.slot=task.slot;state.counts=list();state.at=-Infinity;state.progress=0;state.votes=0;state.holdUntil=-Infinity}
         if(!state){state={object:task.object,track:task.track,slot:task.slot,counts:list(),at:-Infinity,progress:0,votes:0,holdUntil:-Infinity};if(entries.length<64)add(entries,state);else{overflow=true;continue}}
         state.pass=current;
-        const values=samples(report),counts=list();let observed=false;
+        const values=samples(report,task.receive?'inbound-rtp':'outbound-rtp'),counts=list();let observed=false;
         for(let j=0;j<values.length;j++){
-          const row=values[j],type=data(row,'type'),kind=data(row,'kind')??data(row,'mediaType'),id=data(row,'id'),
+          const row=values[j],id=data(row,'id'),
             count=data(row,task.receive?'packetsReceived':'packetsSent'),at=data(row,'timestamp');
-          if(type!==(task.receive?'inbound-rtp':'outbound-rtp')||kind!=='audio'||typeof id!=='string'||!safeInteger(count)||count<0)continue;
+          if(typeof id!=='string'||!safeInteger(count)||count<0)continue;
           const currentFresh=fresh(row);
           let previous=null;for(let k=0;k<state.counts.length;k++)if(state.counts[k].id===id)previous=state.counts[k];
           if(previous&&task.receive&&count-previous.count>=10)state.votes++;
@@ -677,6 +709,5 @@
       receivedPeers,capturedSendingPeers,samePeerCount:overflow?0:samePeerCount,unverifiedMicSenderObserved:diagnostic.unverifiedMicSenderObserved,
       receivedVersion:received,sentVersion:sent,ended:terminal()});
   }
-  call(nativeInterval,timerTarget,[sample,1000]);
   collector=read;
 })();
