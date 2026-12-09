@@ -338,9 +338,11 @@ try {
   await controlEvent(() => events.slice(cfgIdx).find(e => e.type === 'configured'), 'configured ack');
   await controlEvent(() => events.slice(cfgIdx).find(e => e.type === 'recordRequestsConfigured' && e.enabled === true), 'recordRequests ack');
 
-  const passiveCollector = await readCollector(meeting);
+  const passiveCollector = await until(async () => {
+    const c = await readCollector(meeting);
+    return c && c.receivedPeers >= 4 ? c : null;
+  }, 'passive observer collector sees all 4 receiving peers', 15000);
   assert.equal(passiveCollector.cohortQualified, false, 'muted observer must not qualify as interactive');
-  assert.ok(passiveCollector.receivedPeers >= 4, 'passive observer must still see all 4 receiving peers');
   assert.equal(passiveCollector.capturedSendingPeers, 0, 'muted observer must have 0 captured sending peers');
 
   popup = await openPopupForTab(observer, id, targetTabId);
