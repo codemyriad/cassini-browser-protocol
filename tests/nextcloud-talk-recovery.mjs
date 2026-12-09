@@ -20,6 +20,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {joinNextcloudTalk,talkMediaState} from '../scenarios/nextcloud-talk.mjs';
 import {openPopupForTab,recheckPopup} from './support/popup-check.mjs';
+import {RecoveryError,classifyFailure,observeActiveContinuity} from './support/nextcloud-talk-recovery-helpers.mjs';
 import {installRtcTopologyProbe,waitRtcTopology} from './rtc-topology-probe.mjs';
 
 const {chromium} = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -38,6 +39,7 @@ assert.notEqual(otherRoom.pathname, room.pathname, 'navigation check requires a 
 const artifactName = process.env.CASSINI_RECOVERY_ARTIFACT || 'nextcloud-talk-recovery.json';
 const incidentWindowMs = Number(process.env.CASSINI_INCIDENT_WINDOW_MS || 125000);
 const silenceWindowMs = Number(process.env.CASSINI_SILENCE_WINDOW_MS || 40000);
+const renewalDeadlineMs = Number(process.env.CASSINI_RENEWAL_DEADLINE_MS || 15000);
 const diagnosticOnly = process.env.CASSINI_RECOVERY_DIAGNOSTIC === '1';
 
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'cassini-nextcloud-recovery-'));
@@ -212,21 +214,21 @@ async function wave(frequency) {
   return file;
 }
 
-async function until(check, label, timeout = 30000) {
+async function until(check, waitKey, timeout = 30000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     const value = await check();
     if (value) return value;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
-  throw Error('Timed out: ' + label);
+  throw new RecoveryError('timeout', {waitKey, deadlineMs: timeout});
 }
 
-function controlEvent(check, label, timeout = 30000) {
+function controlEvent(check, waitKey, timeout = 30000) {
   return new Promise((resolve, reject) => {
     const finish = (value, error) => { clearTimeout(timer); controlListeners.delete(changed); error ? reject(error) : resolve(value); };
     const changed = () => { try { const value = check(); if (value) finish(value); } catch (error) { finish(null, error); } };
-    const timer = setTimeout(() => finish(null, Error('Timed out: ' + label)), timeout);
+    const timer = setTimeout(() => finish(null, new RecoveryError('timeout', {waitKey, deadlineMs: timeout})), timeout);
     controlListeners.add(changed);
     changed();
   });
@@ -301,7 +303,7 @@ try {
   });
   await observer.addInitScript(installRtcTopologyProbe);
   meeting = await observer.newPage();
-  meeting.on('pageerror', error => pageErrors.push(error.message));
+  meeting.on('pageerror', error => pageErrors.push(error?.name || 'Error'));
 
   phase = 'passive';
   await joinNextcloudTalk(meeting, {url: callURL, name: 'Cassini observer', muted: true});
@@ -326,8 +328,8 @@ try {
     remoteAudioDom: mediaState.remoteAudio,
   });
 
-  const row = await until(() => inventory().find(m => m.sourceCount >= 4 && m.heard === true),
-    'extension detects all 4 remote Talk peers with RTP evidence', 30000);
+  const row = await controlEvent(() => inventory().find(m => m.sourceCount >= 4 && m.heard === true),
+    'inventory_ready', 30000);
   targetTabId = row.tabId;
   recordTransition('phaseStart', {sourceCount: row.sourceCount, heard: row.heard});
 
@@ -335,13 +337,13 @@ try {
   const cfgIdx = events.length;
   control.write(JSON.stringify({type: 'configure', capabilities: ['call-signals-v1', 'verified-auto-admission-v1']}) + '\n');
   control.write(JSON.stringify({type: 'recordRequests', enabled: true}) + '\n');
-  await controlEvent(() => events.slice(cfgIdx).find(e => e.type === 'configured'), 'configured ack');
-  await controlEvent(() => events.slice(cfgIdx).find(e => e.type === 'recordRequestsConfigured' && e.enabled === true), 'recordRequests ack');
+  await controlEvent(() => events.slice(cfgIdx).find(e => e.type === 'configured'), 'configured_ack');
+  await controlEvent(() => events.slice(cfgIdx).find(e => e.type === 'recordRequestsConfigured' && e.enabled === true), 'record_requests_ack');
 
   const passiveCollector = await until(async () => {
     const c = await readCollector(meeting);
     return c && c.receivedPeers >= 4 ? c : null;
-  }, 'passive observer collector sees all 4 receiving peers', 15000);
+  }, 'passive_collector_ready', 15000);
   assert.equal(passiveCollector.cohortQualified, false, 'muted observer must not qualify as interactive');
   assert.equal(passiveCollector.capturedSendingPeers, 0, 'muted observer must have 0 captured sending peers');
 
@@ -359,7 +361,7 @@ try {
   await setTalkMuted(meeting, false);
   const qualifiedSignal = await controlEvent(() => events.slice(unmuteIdx).find(e =>
     e.type === 'callSignals' && e.tabs.some(t => t.tabId === targetTabId && t.callEvidence.state === 'active')),
-    'verified active publication after unmute', 30000);
+    'verified_active_after_unmute', 30000);
   const qualifiedTab = qualifiedSignal.tabs.find(t => t.tabId === targetTabId);
   const initialCallGen = qualifiedTab.callEvidence.callGeneration;
   const initialDocGen = qualifiedTab.documentGeneration;
@@ -379,8 +381,8 @@ try {
     type: 'command', requestId: startId, action: 'start', tabId: targetTabId, mode: 'tracks',
     independent: true, captureLocal: true, microphone: false, keepOnNavigation: true, callGeneration: initialCallGen
   }) + '\n');
-  const started = await controlEvent(() => events.find(e => e.type === 'result' && e.requestId === startId), 'start result');
-  assert.equal(started.ok, true, JSON.stringify(started));
+  const started = await controlEvent(() => events.find(e => e.type === 'result' && e.requestId === startId), 'start_result');
+  assert.equal(started.ok, true, `start failed: ${started.code ?? 'unknown'}`);
   const callStartMs = Date.now();
   const directory = started.status.path;
 
@@ -390,7 +392,7 @@ try {
     type: 'command', requestId: dupId, action: 'start', tabId: targetTabId, mode: 'tracks',
     independent: true, captureLocal: true, microphone: false, keepOnNavigation: true, callGeneration: initialCallGen
   }) + '\n');
-  const dupResult = await controlEvent(() => events.find(e => e.type === 'result' && e.requestId === dupId), 'duplicate start refusal');
+  const dupResult = await controlEvent(() => events.find(e => e.type === 'result' && e.requestId === dupId), 'duplicate_start_result');
   assert.equal(dupResult.ok, false, 'duplicate start must be refused');
   assert.equal(dupResult.code, 'busy', 'duplicate start must return busy');
 
@@ -399,7 +401,7 @@ try {
       const m = JSON.parse(await readFile(path.join(directory, 'session.json'), 'utf8'));
       return m.tracks.filter(t => t.kind === 'remote').length >= 4 && m.tracks.some(t => t.kind === 'local') && m;
     } catch { return null; }
-  }, '4 remote + 1 local captured tracks', 30000);
+  }, 'captured_tracks_ready', 30000);
   report.phases.verified = {
     doc: alias('doc', initialDocGen), srcDoc: alias('srcdoc', initialSrcDocGen), call: alias('call', initialCallGen),
     collector: verifiedCollector, popup: verifiedPopup, duplicateRefused: dupResult.code
@@ -408,28 +410,17 @@ try {
 
   // Phase 2: Sustained silence (mute all 4 remote peers; local stays unmuted with silent wave(0) mic).
   phase = 'sustainedSilence';
-  const silenceSamples = [];
+  const silenceStartIdx = events.length;
   for (const page of remotePages) await setTalkMuted(page, true);
   const silenceStart = Date.now();
-  while (Date.now() - silenceStart < silenceWindowMs) {
-    const snap = await readCollector(meeting);
-    const lastSig = events.filter(e => e.type === 'callSignals').at(-1);
-    silenceSamples.push({
-      tMs: elapsed(),
-      silenceElapsedMs: Date.now() - silenceStart,
-      collector: snap,
-      lastSignal: lastSig ? summarizeSignal(lastSig) : null,
-    });
-    await new Promise(resolve => setTimeout(resolve, 2500));
-  }
+  await new Promise(resolve => setTimeout(resolve, silenceWindowMs));
+  const silenceSignals = events.slice(silenceStartIdx).filter(e => e.type === 'callSignals');
   const endSilenceCollector = await readCollector(meeting);
-  const endSilenceSig = events.filter(e => e.type === 'callSignals').at(-1);
+  const endSilenceSig = silenceSignals.at(-1) || events.filter(e => e.type === 'callSignals').at(-1);
   report.phases.sustainedSilence = {
     durationMs: Date.now() - silenceStart,
-    sampleCount: silenceSamples.length,
-    withdrewDuringSilence: silenceSamples.some(s => s.lastSignal?.state !== 'active'),
-    minReceivedPeers: Math.min(...silenceSamples.map(s => s.collector?.receivedPeers ?? 0)),
-    minCapturedSendingPeers: Math.min(...silenceSamples.map(s => s.collector?.capturedSendingPeers ?? 0)),
+    observedSignals: silenceSignals.length,
+    withdrewDuringSilence: silenceSignals.some(s => summarizeSignal(s).state !== 'active'),
     endCollector: endSilenceCollector,
     endSignal: endSilenceSig ? summarizeSignal(endSilenceSig) : null,
   };
@@ -440,7 +431,7 @@ try {
   for (const page of remotePages) await setTalkMuted(page, false);
   const afterSilenceActive = await controlEvent(() => events.slice(remoteUnmuteIdx).find(e =>
     e.type === 'callSignals' && e.tabs.some(t => t.tabId === targetTabId && t.callEvidence.state === 'active')),
-    'same-call active recovery after sustained remote silence', 30000);
+    'active_after_silence', 30000);
   const afterSilenceTab = afterSilenceActive.tabs.find(t => t.tabId === targetTabId);
   assert.equal(afterSilenceTab.callEvidence.callGeneration, initialCallGen, 'callGeneration must stay identical after silence');
   assert.equal(afterSilenceTab.documentGeneration, initialDocGen, 'documentGeneration must stay identical after silence');
@@ -457,7 +448,7 @@ try {
   await setTalkMuted(meeting, true);
   const mutedSignal = await controlEvent(() => events.slice(muteIdx).find(e =>
     e.type === 'callSignals' && e.tabs.some(t => t.tabId === targetTabId && t.callEvidence.state === 'unknown')),
-    'withdrawal to unknown on local mute', 15000);
+    'withdrawal_on_local_mute', 15000);
   const mutedInv = inventory().find(m => m.tabId === targetTabId);
   assert.ok(mutedInv && mutedInv.sourceCount >= 4, '4 remote sources must remain visible while locally muted');
   report.phases.localMute = {
@@ -471,7 +462,7 @@ try {
   await setTalkMuted(meeting, false);
   const unmutedSignal = await controlEvent(() => events.slice(reUnmuteIdx).find(e =>
     e.type === 'callSignals' && e.tabs.some(t => t.tabId === targetTabId && t.callEvidence.state === 'active')),
-    'same-call active recovery on local unmute', 20000);
+    'active_after_local_unmute', 20000);
   const unmutedTab = unmutedSignal.tabs.find(t => t.tabId === targetTabId);
   assert.equal(unmutedTab.callEvidence.callGeneration, initialCallGen, 'callGeneration must survive mute/unmute');
   assert.equal(unmutedTab.documentGeneration, initialDocGen, 'documentGeneration must survive mute/unmute');
@@ -486,19 +477,19 @@ try {
   const prevEpoch = controlEpoch;
   control.destroy();
   await controlEvent(() => control && controlEpoch > prevEpoch && events.some(e => e._epoch === controlEpoch && e.type === 'hello'),
-    'control socket reconnects with hello', 20000);
+    'control_reconnect_hello', 20000);
   const reCfgIdx = events.length;
   control.write(JSON.stringify({type: 'configure', capabilities: ['call-signals-v1', 'verified-auto-admission-v1']}) + '\n');
   control.write(JSON.stringify({type: 'recordRequests', enabled: true}) + '\n');
-  await controlEvent(() => events.slice(reCfgIdx).find(e => e.type === 'configured'), 'reconnected configured ack');
+  await controlEvent(() => events.slice(reCfgIdx).find(e => e.type === 'configured'), 'reconnected_configured_ack');
   const reconnectedActive = await controlEvent(() => events.slice(reCfgIdx).find(e =>
     e.type === 'callSignals' && e.tabs.some(t => t.tabId === targetTabId && t.callEvidence.state === 'active')),
-    'verified active resumes after control reconnect', 20000);
+    'reconnected_active', 20000);
   const reconnectedTab = reconnectedActive.tabs.find(t => t.tabId === targetTabId);
   assert.equal(reconnectedTab.callEvidence.callGeneration, initialCallGen, 'callGeneration must survive control reconnect');
   assert.equal(reconnectedTab.documentGeneration, initialDocGen, 'documentGeneration must survive control reconnect');
   const reconnectedInv = await controlEvent(() => inventory().find(m => m.tabId === targetTabId && m.sourceCount >= 4),
-    '4-source inventory present after control reconnect', 15000);
+    'reconnected_inventory', 15000);
   report.phases.controlReconnect = {
     epoch: controlEpoch,
     signal: summarizeSignal(reconnectedActive),
@@ -507,43 +498,47 @@ try {
   };
   report.cases.push('control reconnect restores verified active and 4-source inventory on the same callGeneration');
 
-  // Phase 6: Exercise the >120 s incident window with sustained renewals.
+  // Phase 6: Exercise the >120 s incident window with event-driven continuity observation.
+  // Inspects every callSignals event after reconnectedActive and enforces a failure-only renewal deadline.
   phase = 'longWindow';
-  const windowSamples = [];
-  while (Date.now() - callStartMs < incidentWindowMs) {
-    const snap = await readCollector(meeting);
-    const lastSig = events.filter(e => e.type === 'callSignals').at(-1);
-    windowSamples.push({
-      tMs: elapsed(),
-      callElapsedMs: Date.now() - callStartMs,
-      collector: snap,
-      lastSignal: lastSig ? summarizeSignal(lastSig) : null,
-    });
-    if (!diagnosticOnly && lastSig && summarizeSignal(lastSig).state !== 'active') {
-      throw Error(`Unexpected withdrawal during sustained active window at callElapsedMs=${Date.now() - callStartMs}: ${JSON.stringify({snap, lastSig: summarizeSignal(lastSig)})}`);
-    }
-    await new Promise(resolve => setTimeout(resolve, 3000));
-  }
-  const postWindowIdx = events.length;
-  const postWindowRenewal = await controlEvent(() => events.slice(postWindowIdx).find(e =>
-    e.type === 'callSignals' && e.tabs.some(t => t.tabId === targetTabId && t.callEvidence.state === 'active')),
-    'fresh active renewal past 120 s incident window', 15000);
-  assert.equal(postWindowRenewal.tabs.find(t => t.tabId === targetTabId).callEvidence.callGeneration, initialCallGen);
+  const continuityStartIdx = events.indexOf(reconnectedActive) + 1;
+  const continuity = await observeActiveContinuity({
+    events,
+    startIndex: continuityStartIdx,
+    subscribe: listener => {
+      controlListeners.add(listener);
+      return () => controlListeners.delete(listener);
+    },
+    targetTabId,
+    expectedCallGen: initialCallGen,
+    expectedDocGen: initialDocGen,
+    callStartMs,
+    incidentWindowMs,
+    renewalDeadlineMs,
+    diagnosticOnly,
+    summarizeSignal,
+    alias,
+  });
   report.phases.longWindow = {
-    callDurationMs: Date.now() - callStartMs,
-    sampleCount: windowSamples.length,
-    anyWithdrawal: windowSamples.some(s => s.lastSignal?.state !== 'active'),
-    finalSignal: summarizeSignal(postWindowRenewal),
+    callDurationMs: continuity.callDurationMs,
+    observedSignals: continuity.observedSignals,
+    renewalCount: continuity.renewalCount,
+    maxRenewalGapMs: continuity.maxRenewalGapMs,
+    withdrawalCount: continuity.withdrawalCount,
+    generationChangeCount: continuity.generationChangeCount,
+    stallCount: continuity.stallCount,
+    anyWithdrawal: continuity.anyWithdrawal,
+    finalSignal: continuity.finalSignal,
     finalCollector: await readCollector(meeting),
   };
-  report.cases.push(`sustained >120 s call (${Math.round((Date.now() - callStartMs) / 1000)} s) kept same-call active renewals`);
+  report.cases.push(`sustained >120 s call (${Math.round(continuity.callDurationMs / 1000)} s, ${continuity.renewalCount} renewals) kept same-call active renewals`);
 
   // Phase 7: Stop recording and verify saved tracks + manual Start availability without reload.
   phase = 'manualAfterStop';
   const stopId = 'recovery-stop-1';
   control.write(JSON.stringify({type: 'command', requestId: stopId, action: 'stop', tabId: targetTabId, independent: true, reason: 'user'}) + '\n');
-  const stopped = await controlEvent(() => events.find(e => e.type === 'result' && e.requestId === stopId), 'stop result', 30000);
-  assert.equal(stopped.ok, true, JSON.stringify(stopped));
+  const stopped = await controlEvent(() => events.find(e => e.type === 'result' && e.requestId === stopId), 'stop_result', 30000);
+  assert.equal(stopped.ok, true, `stop failed: ${stopped.code ?? 'unknown'}`);
   const finalManifest = JSON.parse(await readFile(path.join(directory, 'session.json'), 'utf8'));
   const remoteTracks = finalManifest.tracks.filter(t => t.kind === 'remote');
   const localTracks = finalManifest.tracks.filter(t => t.kind === 'local');
@@ -609,7 +604,7 @@ try {
   const navInv = await controlEvent(() => {
     const row = inventory().find(m => m.tabId === targetTabId);
     return row && row.callGeneration !== initialCallGen ? row : null;
-  }, 'new callGeneration after navigation', 20000).catch(() => null);
+  }, 'navigation_call_generation', 20000).catch(() => null);
   const navSignals = events.slice(navIdx).filter(e => e.type === 'callSignals');
   const borrowedActive = navSignals.some(e => e.tabs.some(t =>
     t.tabId === targetTabId && t.callEvidence.state === 'active' && t.documentGeneration !== initialDocGen));
@@ -627,9 +622,9 @@ try {
   success = true;
   console.log(`PASS Nextcloud Talk ongoing-call recovery (${manifest.version}, ${Math.round((Date.now() - callStartMs) / 1000)} s call, ${activeRenewals} renewals)`);
 } catch (error) {
-  report.divergence = {phase, tMs: elapsed(), message: error.message};
+  report.divergence = classifyFailure(error, {phase, tMs: elapsed()});
   if (!diagnosticOnly) throw error;
-  console.log(`DIAGNOSTIC DIVERGENCE (${manifest.version}, phase=${phase}): ${error.message}`);
+  console.log(`DIAGNOSTIC DIVERGENCE (${manifest.version}): ${JSON.stringify(report.divergence)}`);
 } finally {
   report.summary = {
     success,
