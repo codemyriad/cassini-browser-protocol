@@ -600,6 +600,7 @@ try {
   await leaveButton.click();
   await leaveButton.waitFor({state: 'hidden', timeout: 15000});
   const navIdx = events.length;
+  await meeting.bringToFront();
   await joinNextcloudTalk(meeting, {url: otherCallURL, name: 'Cassini observer', muted: true});
   const navInv = await controlEvent(() => {
     const row = inventory().find(m => m.tabId === targetTabId);
