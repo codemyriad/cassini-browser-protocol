@@ -126,6 +126,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           path: protocol
+          fetch-depth: 0
       - name: Checkout the pinned Talk harness
         uses: actions/checkout@v5
         with:
@@ -200,6 +201,14 @@ jobs:
           node --test tests/rtc-topology-probe.test.mjs
           timeout 240 node tests/nextcloud-talk.mjs
           timeout 240 node tests/nextcloud-popup-open.mjs
+      - name: Compare baseline 0.2.40 vs candidate on >120 s 5-source Talk recovery (D-1363)
+        working-directory: protocol
+        run: |
+          base_ext=$(mktemp -d)
+          git archive b23b736 extension | tar -x -C "$base_ext"
+          CASSINI_TEST_EXTENSION="$base_ext/extension" CASSINI_RECOVERY_DIAGNOSTIC=1 CASSINI_RECOVERY_ARTIFACT=nextcloud-talk-recovery-0.2.40.json timeout 360 node tests/nextcloud-talk-recovery.mjs
+          rm -rf "$base_ext"
+          timeout 360 node tests/nextcloud-talk-recovery.mjs
       - name: Measure generic RTC positives, negatives and semantic ambiguity
         working-directory: protocol
         run: timeout 240 node tests/rtc-evidence-observations.mjs
