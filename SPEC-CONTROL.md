@@ -53,6 +53,9 @@ Host → extension:
 Start resolves the explicit tabId with tabs.get; it MUST NOT use the active tab. It requires
 a currently discovered source. Only `mode: "tracks"` is accepted from the app. **Whole tab
 requires a click in the browser** (activeTab); the app cannot obtain that invocation grant.
+Since extension 0.2.43, the offscreen whole-tab recorder processes Start and Stop in arrival
+order. If Stop arrives during stream acquisition or recorder attachment, it waits for
+Start to settle, drains the recorder if it opened, and releases the tab stream.
 Stop is scoped to tabId: it cannot stop another tab's recording. An idle stop is idempotent.
 The popup and app share one recording. A second start in either place is refused with the
 same exact message: **A recording is already running. Stop it before starting another.**

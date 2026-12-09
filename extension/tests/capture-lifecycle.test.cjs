@@ -399,3 +399,22 @@ test('sources without a sender gate keep their PCM and schedule no mute poll',as
  nodes[0].port.onmessage({data:{pcm:new Int16Array(8192).fill(1000).buffer,frame:0}});await tick();
  assert.deepEqual(zeroSpans(samplesOf(packets)[0]),[]);await recorder.stop();
 }));
+
+test('offscreen Stop drains a Start still attaching the recorder before releasing tab audio',async()=>{
+ const vm=require('node:vm');
+ const entered=Promise.withResolvers(),attached=Promise.withResolvers();
+ const events=[];let handle;
+ const track={addEventListener(){},stop(){events.push('release')}};
+ const ctx={chrome:{runtime:{onMessage:{addListener(fn){handle=fn}}}},
+  navigator:{mediaDevices:{async getUserMedia(){return {getTracks:()=>[track]}}}},
+  capture:()=>{entered.resolve();return attached.promise},
+  crypto:{randomUUID:()=>'span'},URL,location:{href:'chrome-extension://extension/offscreen.html'}};
+ const code=fs.readFileSync(path.join(__dirname,'../offscreen.js'),'utf8');
+ vm.runInNewContext(code.replace(/^import .*\n/,''),ctx);
+ const request=type=>new Promise(resolve=>handle({target:'offscreen',type},null,resolve));
+ const start=request('start');await entered.promise;
+ const stop=request('stop');
+ attached.resolve({async stop(){events.push('drain')}});
+ const results=await Promise.all([start,stop]);
+ assert.ok(results.every(result=>!result.error));assert.deepEqual(events,['drain','release']);
+});
