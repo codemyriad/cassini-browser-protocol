@@ -1,10 +1,13 @@
 import { capture } from "./capture.js";
 let recording, stream, lastWarning;
+let operations = Promise.resolve();
 const fail = message => { void chrome.runtime.sendMessage({ target: "background", type: "error", message }); };
 chrome.runtime.onMessage.addListener((message, _sender, respond) => {
   if (message.target !== "offscreen") return;
-  (async () => {
+  // A Stop arriving during stream acquisition or recorder attachment must drain that Start.
+  const operation = operations.then(async () => {
     if (message.type === "start") {
+      if (recording) return {error:"A recording is already running. Stop it before starting another."};
       lastWarning = null;
       stream = await navigator.mediaDevices.getUserMedia({ audio: { mandatory: {
         chromeMediaSource: "tab", chromeMediaSourceId: message.streamId
@@ -23,14 +26,18 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
           if (result?.error) throw Object.assign(new Error(result.error), {code: result.code, scope: result.scope, ...(result.retired === true ? {retired:true} : {})});
         } });
     } else if (message.type === "stop") {
-      if (recording?.state === "retrying") await chrome.runtime.sendMessage({ target: "background", type: "warning", ...lastWarning, transient:false });
-      try { await recording?.stop(); }
+      try {
+        if (recording?.state === "retrying") await chrome.runtime.sendMessage({ target: "background", type: "warning", ...lastWarning, transient:false }).catch(() => {});
+        await recording?.stop();
+      }
       finally { stream?.getTracks().forEach(track => track.stop()); recording = null; stream = null; lastWarning = null; }
     }
     return {};
-  })().then(respond, error => {
-    stream?.getTracks().forEach(track => track.stop());
-    respond({ error: error.message });
   });
+  operations = operation.catch(() => {
+    stream?.getTracks().forEach(track => track.stop());
+    stream = null; lastWarning = null;
+  });
+  void operation.then(respond, error => respond({error:error.message}));
   return true;
 });
