@@ -579,7 +579,7 @@
       if(nativeClearInterval){
         let open=false;
         for(let i=0;i<peers.length;i++)if(!closed(peers[i].pc)){open=true;break}
-        if(!open){call(nativeClearInterval,timerTarget,[samplingTimer]);samplingTimer=null;return}
+        if(!open&&(!qualified.length||terminal())){call(nativeClearInterval,timerTarget,[samplingTimer]);samplingTimer=null;return}
       }
       if(!guardReports())return;
       const tasks=list();

@@ -764,3 +764,16 @@ test('frozen promises and pre-existing prototype then properties withhold eviden
  const p=await f2.peer();
  assert.doesNotThrow(()=>p.pc.setRemoteDescription({type:'answer',sdp:''}));
 });
+
+test('lazy sampling timer keeps advancing while a qualified mic outlives peer close, then stops on terminal end',async()=>{
+ const f=fixture();
+ const p=await f.peer();
+ assert.equal(await qualifies(f,p),true);
+ p.pc.close();
+ const before=f.read().revision;
+ await f.tick([p]);
+ assert.equal(f.read().ended,false);
+ assert.ok(f.read().revision>before,'revision still advances while qualified mic is live');
+ p.track.readyState='ended';
+ assert.equal(f.read().ended,true);
+});
