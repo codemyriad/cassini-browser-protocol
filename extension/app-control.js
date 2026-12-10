@@ -3,8 +3,12 @@
 export class AppControl {
   constructor({ runtime, alarms, snapshot, command, capabilities = [], identity = () => ({}), cancelPending = () => {}, connected = async () => {},
                 later = (fn, ms) => setTimeout(fn, ms), cancel = id => clearTimeout(id), busy = () => false, signalSnapshot = null, signalFinalize = value => value,
-               recordWaiting = () => {}, changed = () => {} }) {
-    Object.assign(this, { runtime, alarms, snapshot, command, capabilities, identity, cancelPending, connected, later, cancel, busy, signalSnapshot, signalFinalize, recordWaiting, changed });
+               recordWaiting = () => {}, changed = () => {}, now = () => Date.now(), budgetStore = null, warn = message => console.warn(message) }) {
+    Object.assign(this, { runtime, alarms, snapshot, command, capabilities, identity, cancelPending, connected, later, cancel, busy, signalSnapshot, signalFinalize, recordWaiting, changed, now, budgetStore, warn });
+    // D-1401 churn budget (conformance/control/reconnect-budget-vectors.json): a host that
+    // keeps going away must not be relaunched in a tight loop, even though each short-lived
+    // connection's pings reset the ordinary retry delay. Persisted across worker restarts.
+    this.budget = AppControl.budgetFresh();
     this.port = null;
     this.resetSignals();
     this.ready = false;
@@ -24,11 +28,54 @@ export class AppControl {
     // Bumped whenever popup asks lose their footing (disconnect, reconnect,
     // revocation, close) so accepted-but-unreflected asks stop claiming progress.
     this.recordEpoch = 0;
-    this.alarm = alarm => { if (alarm.name === 'cassini-app-control') this.connect(); };
+    this.alarm = alarm => { if (alarm.name === 'cassini-app-control') this.resume(); };
+  }
+  static budgetFresh() { return { ends: [], strikes: 0, notBefore: 0 }; }
+  static budgetLoad(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return AppControl.budgetFresh();
+    const { ends, strikes, notBefore } = value;
+    if (!Array.isArray(ends) || !ends.every(Number.isSafeInteger) || !Number.isSafeInteger(strikes) || strikes < 0 || !Number.isSafeInteger(notBefore))
+      return AppControl.budgetFresh();
+    return { ends: ends.slice(-AppControl.CHURN_LIMIT), strikes, notBefore };
+  }
+  // [state, hold in ms from now]; a backwards clock cannot stretch a hold past HOLD_MAX.
+  static budgetCheck(state, now) {
+    if (state.notBefore - now > AppControl.HOLD_MAX) state = { ...state, notBefore: now + AppControl.HOLD_MAX };
+    return [state, Math.max(0, state.notBefore - now)];
+  }
+  static budgetEnded(state, now, lifetime) {
+    const { CHURN_WINDOW, CHURN_LIMIT, HEALTHY_AFTER, HOLD_BASE, HOLD_MAX } = AppControl;
+    if (lifetime >= HEALTHY_AFTER || (state.strikes && now - state.notBefore >= HEALTHY_AFTER)) state = AppControl.budgetFresh();
+    if (lifetime >= HEALTHY_AFTER) return [state, 0];
+    const ends = [...state.ends.filter(end => now - end >= 0 && now - end < CHURN_WINDOW), now];
+    if (!state.strikes && ends.length < CHURN_LIMIT) return [{ ends, strikes: 0, notBefore: 0 }, 0];
+    const strikes = state.strikes + 1, hold = Math.min(HOLD_BASE * 2 ** Math.min(strikes - 1, 16), HOLD_MAX);
+    return [{ ends: ends.slice(-CHURN_LIMIT), strikes, notBefore: now + hold }, hold];
+  }
+  holdRemaining() {
+    const [budget, hold] = AppControl.budgetCheck(this.budget, this.now());
+    this.budget = budget;
+    return hold;
+  }
+  ended(lifetime) {
+    const [budget, hold] = AppControl.budgetEnded(this.budget, this.now(), lifetime);
+    this.budget = budget;
+    Promise.resolve().then(() => this.budgetStore?.save({ ...budget, ends: [...budget.ends] })).catch(() => {});
+    // One warning per episode, not one per reconnect.
+    if (hold && budget.strikes === 1) this.warn(`Cassini: the app connection keeps closing; reconnecting at most every ${Math.round(hold / 1000)} s until it stays up.`);
+  }
+  // Connect now unless the churn budget is holding; then wait out the hold.
+  resume() {
+    if (this.stopped || this.port) return;
+    if (this.holdRemaining() > 0) this.reconnect();
+    else this.connect();
   }
   start() {
     this.alarms.onAlarm.addListener(this.alarm);
-    this.connect();
+    if (!this.budgetStore) { this.resume(); return; }
+    Promise.resolve().then(() => this.budgetStore.load())
+      .then(value => { this.budget = AppControl.budgetLoad(value); }, () => {})
+      .then(() => this.resume());
   }
   close() {
     this.stopped = true;
@@ -44,7 +91,7 @@ export class AppControl {
     if (this.stopped || this.retry !== null) return;
     // Alarms also wake an idle MV3 worker after its short-lived timer disappears.
     this.alarms.create('cassini-app-control', { delayInMinutes: 1, periodInMinutes: 1 }).catch(() => {});
-    this.retry = this.later(() => { this.retry = null; this.connect(); }, this.delay);
+    this.retry = this.later(() => { this.retry = null; this.connect(); }, Math.max(this.delay, this.holdRemaining()));
     this.delay = Math.min(this.delay * 2, 30000);
   }
   send(port, message) {
@@ -59,7 +106,9 @@ export class AppControl {
     this.ready = false;
     this.connecting = false;
     this.changed(); // The popup shows app availability.
-    if (Date.now() - this.connectedAt >= 30000) this.delay = 1000;
+    const lifetime = this.now() - this.connectedAt;
+    if (lifetime >= 30000) this.delay = 1000;
+    this.ended(lifetime);
     try { port.disconnect(); } catch {}
     this.requests.clear(); this.completed.clear();
     this.resumeIntents.clear();
@@ -71,14 +120,14 @@ export class AppControl {
     this.cancel(this.retry); this.retry = null;
     let port;
     try { port = this.runtime.connectNative('io.codemyriad.cassini.control'); }
-    catch { this.reconnect(); return; }
+    catch { this.ended(0); this.reconnect(); return; }
     this.port = port;
     this.resetSignals();
     this.ready = false;
     this.connecting = true;
     this.tabTails.clear();
     this.failRecordRequests();
-    this.connectedAt = Date.now();
+    this.connectedAt = this.now();
     this.requests.clear(); this.completed.clear();
     port.onDisconnect.addListener(() => { void this.runtime.lastError; this.disconnected(port); });
     port.onMessage.addListener(message => this.receive(port, message));
@@ -379,3 +428,5 @@ export class AppControl {
     result.then(value => { if (value) this.send(port, value); });
   }
 }
+// D-1401 budget constants: conformance/control/reconnect-budget-vectors.json.
+Object.assign(AppControl, { CHURN_WINDOW: 60000, CHURN_LIMIT: 3, HEALTHY_AFTER: 60000, HOLD_BASE: 30000, HOLD_MAX: 300000 });
