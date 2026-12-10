@@ -9,7 +9,7 @@
   if (typeof original !== "function" || !peerProperty.writable) return;
   const prototype = original.prototype;
   const constructor = Object.getOwnPropertyDescriptor(prototype, "constructor");
-  if (!constructor?.configurable || constructor.value !== original) return;
+  if (!constructor?.configurable || typeof constructor.value !== "function") return;
   // Revision 2 excludes display-share audio from Me and gates sender mute on the render clock.
   // Revision 3 (0.2.28) follows microphone and display lineage through WebAudio, here and in the
   // document-start collector, so automatic recording works on pages that process the microphone.

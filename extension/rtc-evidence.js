@@ -25,7 +25,7 @@
     DestinationNode=globalThis.MediaStreamAudioDestinationNode, NativeWeakMap=globalThis.WeakMap;
   if (typeof PC!=='function' || !peerProperty.writable || typeof globalThis.crypto?.randomUUID!=='function') return;
   const peerPrototype=PC.prototype, constructor=descriptor(peerPrototype,'constructor');
-  if(!constructor?.configurable || constructor.value!==PC)return;
+  if(!constructor?.configurable || typeof constructor.value!=='function')return;
   const method=(prototype,key)=>{
     const value=descriptor(prototype||{},key)?.value;
     return typeof value==='function'?value:undefined;
