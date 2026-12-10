@@ -17,7 +17,7 @@ not globally unique. The broker must namespace peers and route commands to the r
 
 A local broker uses a user-only Unix socket (0600 in a 0700 directory; GNOME's default is
 $XDG_RUNTIME_DIR/cassini/browser.sock), or equivalently protected IPC. Validate ownership
-and peer identity; do not expose a TCP listener. Production broker IPC is platform-owned.
+and peer identity; do not expose a TCP listener. The IPC mechanism is platform-owned. All hosts follow the lifecycle rules below.
 Conformance uses an isolated socket with NDJSON envelopes and CASSINI_CONTROL_SOCKET;
 a host launcher may adapt its private IPC to this test interface. It must not use or touch
 the user's running app/socket, desktop, tabs, devices or recordings.
@@ -26,6 +26,97 @@ the user's running app/socket, desktop, tabs, devices or recordings.
 gets tab metadata from Chrome. A page's reports are advisory discovery hints, not verified
 participant identities or permission to record. Audio commands retain the existing token
 and request checks. An untrusted page cannot send management commands through its relay.
+
+## Host and broker lifecycle
+
+There is one browser service (broker) per OS user across installations, browser
+profiles and client types. The listening service wins. A client connects to it;
+if no service is available, a candidate may start one. Election and publication
+of the endpoint must exclude competing candidates, including during startup.
+A losing candidate connects to the incumbent or exits without disturbing it.
+
+The app watcher, control and audio native hosts, Settings, setup, audio proxy
+and app updater all follow the same rule. They check a single integer
+app↔service protocol version, independent of the extension wire version.
+A compatible service accepts clients from other builds and installations.
+On incompatibility the client reports that status and leaves the service and its
+endpoint running. Neither a version mismatch nor a build identity grants a
+client permission to terminate a service, even an idle one.
+
+The service alone initiates orderly shutdown: on explicit user quit, on idle
+timeout, or when idle after detecting a change to **its own** installation.
+Active recording or capture work prevents an idle shutdown. An update to a
+different installation has no bearing on the running service.
+
+After winning election and before expensive initialization, every candidate
+checks and charges the same persistent service-start budget. Admit at most
+three starts in the rolling interval (now − 60 s, now], including orderly
+relaunches and crashes before endpoint publication. An incumbent accepts
+connections independently of the budget. On refusal, exit cheaply and report
+temporary service unavailability to the caller. A refused attempt consumes no
+admission and never extends a hold.
+
+The endpoint owns the budget location across installations. For a Unix socket,
+append the literal suffix `.start-budget.json` to the full socket path. Keep
+the file user-only (0600) in the endpoint's user-only directory, including
+across socket removal. Other IPC transports must map their common per-user
+endpoint to an equivalently protected persistent record. In conformance all
+launchers derive the file from `CASSINI_CONTROL_SOCKET` by the same suffix
+rule. Only the endpoint is supplied to clients. Serialize budget updates with
+endpoint election/ownership and atomically replace the complete UTF-8 JSON
+record defined by `schemas/service-start-budget.schema.json`.
+
+A missing or malformed v1 record starts fresh (empty admissions, zero hold
+duration and deadline, no pending start). A positive integer version other
+than 1 takes precedence over v1 validation: refuse new starts and preserve the
+record for a compatible reader. Timestamps are Unix epoch milliseconds.
+Apply these rules at the common start point even if callers ignore retry delays:
+
+1. Under election, recover the previous owner's pending start, if any. An
+   abrupt exit without a recorded end counts as a short end **at admission**,
+   regardless of when the next candidate discovers it. Consume the pending
+   entry exactly once. Disregard future admissions and future end times.
+2. Clamp a remaining hold longer than 5 min to now + 5 min and persist the
+   corrected deadline even on refusal. At or after 60 s of quiet following the
+   hold deadline, clear the backoff. Admit only if the deadline has passed
+   (equality permits admission) and fewer than three recent admissions remain.
+3. Before launch, persist the pruned admissions plus this start and a pending
+   entry with its admission time and the hold duration to apply on a short
+   end. During backoff this duration is twice the previous hold, capped at
+   5 min. Outside backoff it is 30 s for the third admission in the window
+   and zero otherwise. A zero duration starts no episode.
+4. On a recorded short exit, consume the pending entry and set the duration
+   and deadline from its saved duration and the actual end time (both fields
+   zero for no hold). Recovery in step 1 applies this same transition. A
+   future end is discarded without imposing its hold. A service still running
+   at 60 s of elapsed life atomically writes its healthy mark by clearing
+   `pending` and both hold fields, retaining the admissions. Absence of that
+   mark leaves the short-end rule in force, including after a crash.
+
+Examples of platform mechanisms (non-normative):
+
+| Platform | Example |
+| --- | --- |
+| Linux | User-only Unix socket with election under `flock`. |
+| macOS | Per-user launchd LaunchAgent with single-instance launch and `ThrottleInterval`. |
+| Windows | User-protected named pipe with `FILE_FLAG_FIRST_PIPE_INSTANCE` to exclude a second creator. |
+
+`conformance/control/host-lifecycle-vectors.json` supplies scenarios for GNOME
+and future macOS and Windows hosts. Each case starts with a fresh private
+endpoint (`CASSINI_CONTROL_SOCKET` or platform adapter) and isolated persistent
+state shared by both synthetic installations. Drive the real entry points using
+the indicated logical times in milliseconds. Count admissions before initialization,
+observe endpoint ownership by service **instance** across steps, and instrument
+client termination attempts (including unsuccessful ones). Keep the incumbent
+available across the convergence, election and mismatch probes with idle timeout
+disabled for the fixture. In each convergence round, exercise each listed client first from one installation
+and then from the other. The two installations share a protocol unless overridden.
+In the budget cases, seed the endpoint-derived file with `stored` when
+present. Alternate installations in fresh processes. By default an admitted
+service crashes before listening without writing an end. With `livedMs` it
+runs for that elapsed time, writing the healthy mark when due. It records
+its end at admission + lifetime unless `abruptExit` skips exit cleanup. Check
+any `expectHoldUntilMs` on disk immediately after the probe.
 
 ## Messages
 
@@ -740,14 +831,14 @@ companion example: control lost at 25 s and computer-sound fallback at 27 s;
 the audio transport closed at 45 s (`PCM_STALE_AFTER`); `pageGone` at 145 s if the browser never
 returns, or restoration once it returns with a new audio transport.
 
-## Reconnect and replacement budget (D-1401; extension 0.2.45)
+## Extension reconnect budget (D-1401; extension 0.2.45)
 
 A host, broker service or connection that keeps going away must never turn into a
 relaunch loop. On 2026-12-10 two installations each replaced the other's browser
 service about 2.5 times a second; every control connection lived long enough for a ping,
 the ping reset the extension's retry to 1 s, and Chrome relaunched the control host each
 time. The ordinary 1–30 s retry and its reset on a ping or command stay as they are; on
-top of them one churn budget per user control socket bounds how often anything starts:
+top of them a churn budget bounds extension reconnects:
 
 - Every connection that ends, and every launch or spawn that fails or exits, before
   `HEALTHY_AFTER` (60 s) of life is a short end. `CHURN_LIMIT` (3) short ends within
@@ -756,18 +847,15 @@ top of them one churn budget per user control socket bounds how often anything s
   lives `HEALTHY_AFTER`, or `HEALTHY_AFTER` of quiet after the last hold ended, clears it.
   A ping or command does not: a flapping peer answers pings too.
 - The state is wall-clock milliseconds, persisted so it survives a process or MV3
-  worker restart (the extension uses `storage.session`, key `cassiniControlBudget`; a
-  broker keeps it in a user-only file next to its socket lock). A missing or malformed
+  worker restart (the extension uses `storage.session`, key `cassiniControlBudget`). A missing or malformed
   record is a fresh budget; ends in the future do not count; a hold that a backwards clock
   left longer than `HOLD_MAX` is clamped when checked, and the clamped record is
   persisted. Nothing connects (start, retry or alarm) until the persisted record is loaded.
 - The extension waits `max(retry delay, hold)` before `connectNative`, and its one-minute
   alarm does not connect while a hold lasts. It logs one console warning per episode
   (no path, URL or identifier), not one per reconnect.
-- Apps apply the same budget, with the same vectors, to replacing or spawning the
-  browser service for one socket, to native hosts reconnecting to it, and to spawns that
-  crash at once. While held they keep using the running service even if it looks stale,
-  and log one warning naming both installations.
+
+Service admission follows “Host and broker lifecycle” above.
 
 Literal cases: `conformance/control/reconnect-budget-vectors.json`, independent oracle
 `reconnect_budget.py`. `ended` steps record an end and its lifetime; `check` steps reload

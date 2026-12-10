@@ -1,6 +1,6 @@
-"""Independent oracle for the churn budget (D-1401); apps run the literal vectors on their own code.
+"""Independent oracle for the churn budget (D-1401); extension reconnects.
 
-One budget per user control socket. Every connection that ends (or spawn that dies) before
+Every extension control connection that ends before
 HEALTHY_AFTER counts as a short end. CHURN_LIMIT short ends inside CHURN_WINDOW trip the
 budget; from then on every short end holds further attempts for HOLD_BASE doubling up to
 HOLD_MAX, until one connection lives HEALTHY_AFTER or the budget stays quiet for HEALTHY_AFTER
