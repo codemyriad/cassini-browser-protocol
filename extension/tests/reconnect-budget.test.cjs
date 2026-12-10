@@ -19,19 +19,24 @@ test('reconnect budget: constants match the shared vectors', () => {
   assert.deepEqual({ CHURN_WINDOW, CHURN_LIMIT, HEALTHY_AFTER, HOLD_BASE, HOLD_MAX }, vectors.constants);
 });
 
-for (const vector of vectors.cases) test('reconnect budget: ' + vector.name, () => {
-  let state = Control.budgetFresh(), persisted;
+const settle = () => new Promise(resolve => setImmediate(resolve));
+// Every step runs in a newly started worker: only what the extension itself saved to the
+// store carries over, so a check that adjusts the record without persisting it fails.
+for (const vector of vectors.cases) test('reconnect budget: ' + vector.name, async () => {
+  const store = {};
   for (const [index, step] of vector.steps.entries()) {
-    let hold;
-    if ('ended' in step) [state, hold] = Control.budgetEnded(state, step.atMs, step.ended);
-    else [state, hold] = Control.budgetCheck(Control.budgetLoad('stored' in step ? plain(step.stored) : persisted), step.atMs);
-    persisted = plain(state);
+    if ('stored' in step) store.value = plain(step.stored);
+    const control = new Control({ runtime: {}, alarms: {}, snapshot: async () => [], command: async () => ({}), later() { return 0; }, cancel() {}, now: () => step.atMs,
+      budgetStore: { load: async () => store.value, save: async value => { store.value = plain(value); } }, warn() {} });
+    await control.loadBudget();
+    const hold = 'ended' in step ? control.ended(step.ended) : control.holdRemaining();
+    await settle();
     assert.equal(hold, step.expect, `step ${index}`);
   }
 });
 
 // A virtual clock and timer queue shared by the control link and the simulated host.
-function world({ store = {}, host = 'flapping' } = {}) {
+function world({ store = {}, host = 'flapping', load = async () => store.value } = {}) {
   let now = 1_000_000, id = 0;
   const timers = new Map(), connects = [], warnings = [], alarms = event();
   const later = (fn, ms) => { timers.set(++id, { fn, at: now + ms }); return id; };
@@ -57,13 +62,12 @@ function world({ store = {}, host = 'flapping' } = {}) {
     }
     return port;
   } };
-  const budgetStore = { load: async () => store.value, save: async value => { store.value = plain(value); } };
+  const budgetStore = { load, save: async value => { store.value = plain(value); } };
   const make = () => new Control({ runtime, alarms: { onAlarm: alarms, async create() {}, async clear() {} },
     snapshot: async () => [], command: async () => ({}), capabilities: ['multi-stream-v1', 'heartbeat-v1'],
     later, cancel, now: () => now, budgetStore, warn: message => warnings.push(message) });
   return { make, advance, connects, warnings, store, alarm: () => alarms.emit({ name: 'cassini-app-control' }), get now() { return now; } };
 }
-const settle = () => new Promise(resolve => setImmediate(resolve));
 
 test('reconnect budget: a host that keeps going away is launched at most CHURN_LIMIT+1 times in 30 s', async () => {
   const w = world(), control = w.make(), start = w.now;
@@ -127,4 +131,56 @@ test('reconnect budget: a connection that stays up clears the budget', async () 
     assert.equal(w.connects.length, 2, 'an app restart after a healthy link reconnects on the ordinary 1 s retry');
     assert.equal(w.warnings.length, 0);
   } finally { control.close(); }
+});
+
+test('reconnect budget: an alarm during the budget read does not launch inside the hold', async () => {
+  let release, loads = 0;
+  const read = new Promise(resolve => { release = resolve; });
+  const store = {};
+  const w = world({ store, host: 'steady', load: () => { loads++; return read.then(() => store.value); } });
+  store.value = { ends: [w.now - 3000, w.now - 2000, w.now - 1000], strikes: 4, notBefore: w.now + 240000 };
+  const control = w.make();
+  try {
+    control.start(); await settle();
+    assert.equal(loads, 1, 'start is reading the persisted budget');
+    w.alarm(); await settle();
+    assert.equal(w.connects.length, 0, 'the alarm waits for the budget instead of resuming with a fresh one');
+    release(); await settle();
+    assert.equal(w.connects.length, 0, 'the loaded hold applies');
+    w.alarm(); await settle();
+    assert.equal(w.connects.length, 0, 'and gates later alarms');
+    w.advance(240000 - 1); await settle();
+    assert.equal(w.connects.length, 0);
+    w.advance(1); await settle();
+    assert.equal(w.connects.length, 1, 'it connects once the hold is over');
+    assert.equal(loads, 1, 'the budget is read once per worker');
+  } finally { control.close(); }
+});
+
+test('reconnect budget: without a store start() connects synchronously', () => {
+  const w = world({ host: 'steady' });
+  const control = new Control({ runtime: { connectNative() { w.connects.push(w.now); return { onMessage: event(), onDisconnect: event(), postMessage() {}, disconnect() {} }; } },
+    alarms: { onAlarm: event(), async create() {}, async clear() {} }, snapshot: async () => [], command: async () => ({}), later() { return 0; }, cancel() {} });
+  try {
+    control.start();
+    assert.equal(w.connects.length, 1);
+  } finally { control.close(); }
+});
+
+test('reconnect budget: a hold clamped after a backwards clock survives worker eviction', async () => {
+  const w = world({ host: 'steady' });
+  // Saved before the clock jumped back about 2.3 hours: notBefore is far in the future.
+  w.store.value = { ends: [9000000, 9000001, 9000002], strikes: 4, notBefore: 9240002 };
+  const start = w.now;
+  // An idle worker is evicted and restarted by the minute alarm, ten times over.
+  for (let minute = 0; minute < 10 && !w.connects.length; minute++) {
+    const control = w.make();
+    control.start(); await settle();
+    w.alarm(); await settle();
+    w.advance(60000); await settle();
+    control.close();
+  }
+  assert.equal(w.connects.length, 1, 'the app connects again');
+  assert.ok(w.connects[0] - start <= Control.HOLD_MAX, `connected after ${w.connects[0] - start} ms, not after the original deadline`);
+  assert.ok(w.store.value.notBefore - start <= Control.HOLD_MAX, 'the clamped deadline is persisted');
 });

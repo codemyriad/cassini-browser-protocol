@@ -755,7 +755,8 @@ top of them one churn budget per user control socket bounds how often anything s
   worker restart (the extension uses `storage.session`, key `cassiniControlBudget`; a
   broker keeps it in a user-only file next to its socket lock). A missing or malformed
   record is a fresh budget; ends in the future do not count; a hold that a backwards clock
-  left longer than `HOLD_MAX` is clamped when checked.
+  left longer than `HOLD_MAX` is clamped when checked, and the clamped record is
+  persisted. Nothing connects (start, retry or alarm) until the persisted record is loaded.
 - The extension waits `max(retry delay, hold)` before `connectNative`, and its one-minute
   alarm does not connect while a hold lasts. It logs one console warning per episode
   (no path, URL or identifier), not one per reconnect.

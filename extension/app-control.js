@@ -9,6 +9,10 @@ export class AppControl {
     // keeps going away must not be relaunched in a tight loop, even though each short-lived
     // connection's pings reset the ordinary retry delay. Persisted across worker restarts.
     this.budget = AppControl.budgetFresh();
+    // With a store nothing may connect until the persisted budget is loaded: an alarm or
+    // retry arriving during that read would otherwise launch inside an existing hold.
+    this.budgetReady = !budgetStore;
+    this.budgetLoading = null;
     this.port = null;
     this.resetSignals();
     this.ready = false;
@@ -52,30 +56,42 @@ export class AppControl {
     const strikes = state.strikes + 1, hold = Math.min(HOLD_BASE * 2 ** Math.min(strikes - 1, 16), HOLD_MAX);
     return [{ ends: ends.slice(-CHURN_LIMIT), strikes, notBefore: now + hold }, hold];
   }
+  saveBudget() {
+    const budget = this.budget;
+    Promise.resolve().then(() => this.budgetStore?.save({ ...budget, ends: [...budget.ends] })).catch(() => {});
+  }
+  // Resolves once the persisted budget (if any) is in memory; read at most once per worker.
+  loadBudget() {
+    if (this.budgetReady) return Promise.resolve();
+    return this.budgetLoading ??= Promise.resolve().then(() => this.budgetStore.load())
+      .then(value => { this.budget = AppControl.budgetLoad(value); }, () => {})
+      .then(() => { this.budgetReady = true; });
+  }
   holdRemaining() {
     const [budget, hold] = AppControl.budgetCheck(this.budget, this.now());
-    this.budget = budget;
+    // A clamped deadline (backwards clock) is persisted, or the next worker reloads the
+    // original far-future one and holds again from scratch.
+    if (budget !== this.budget) { this.budget = budget; this.saveBudget(); }
     return hold;
   }
   ended(lifetime) {
     const [budget, hold] = AppControl.budgetEnded(this.budget, this.now(), lifetime);
     this.budget = budget;
-    Promise.resolve().then(() => this.budgetStore?.save({ ...budget, ends: [...budget.ends] })).catch(() => {});
+    this.saveBudget();
     // One warning per episode, not one per reconnect.
     if (hold && budget.strikes === 1) this.warn(`Cassini: the app connection keeps closing; reconnecting at most every ${Math.round(hold / 1000)} s until it stays up.`);
+    return hold;
   }
   // Connect now unless the churn budget is holding; then wait out the hold.
   resume() {
-    if (this.stopped || this.port) return;
+    if (this.stopped || this.port || !this.budgetReady) return;
     if (this.holdRemaining() > 0) this.reconnect();
     else this.connect();
   }
   start() {
     this.alarms.onAlarm.addListener(this.alarm);
-    if (!this.budgetStore) { this.resume(); return; }
-    Promise.resolve().then(() => this.budgetStore.load())
-      .then(value => { this.budget = AppControl.budgetLoad(value); }, () => {})
-      .then(() => this.resume());
+    if (this.budgetReady) { this.resume(); return; }
+    this.loadBudget().then(() => this.resume());
   }
   close() {
     this.stopped = true;
@@ -88,7 +104,7 @@ export class AppControl {
     port?.disconnect();
   }
   reconnect() {
-    if (this.stopped || this.retry !== null) return;
+    if (this.stopped || this.retry !== null || !this.budgetReady) return;
     // Alarms also wake an idle MV3 worker after its short-lived timer disappears.
     this.alarms.create('cassini-app-control', { delayInMinutes: 1, periodInMinutes: 1 }).catch(() => {});
     this.retry = this.later(() => { this.retry = null; this.connect(); }, Math.max(this.delay, this.holdRemaining()));
@@ -116,7 +132,7 @@ export class AppControl {
     this.reconnect();
   }
   connect() {
-    if (this.stopped || this.port) return;
+    if (this.stopped || this.port || !this.budgetReady) return;
     this.cancel(this.retry); this.retry = null;
     let port;
     try { port = this.runtime.connectNative('io.codemyriad.cassini.control'); }
