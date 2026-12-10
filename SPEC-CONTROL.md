@@ -116,7 +116,25 @@ present. Alternate installations in fresh processes. By default an admitted
 service crashes before listening without writing an end. With `livedMs` it
 runs for that elapsed time, writing the healthy mark when due. It records
 its end at admission + lifetime unless `abruptExit` skips exit cleanup. Check
-any `expectHoldUntilMs` on disk immediately after the probe.
+any `expectHoldUntilMs` on disk immediately after the probe. Each
+`serviceBudgetLoops` case stands for an attempt at every multiple of `everyMs`
+from 0 through `untilMs`, admitted exactly at `expectAdmittedAtMs`. With
+`retiredByNextAttempt`, each admitted service is retired by the other
+installation's client at the next attempt (`livedMs` = `everyMs`, end recorded);
+otherwise it crashes before listening. These loops are D-1401's two regressions:
+identities that keep retiring each other, and a service that dies at startup.
+
+`python3 conformance/control/run-service-budget.py LAUNCHER [ARG...]` drives
+these budget cases through a host launcher, one fresh `LAUNCHER service` process
+per attempt. It supplies `CASSINI_CONTROL_SOCKET`, `CASSINI_INSTALLATION`, the
+logical clock `CASSINI_BUDGET_CLOCK_MS` and, for an admitted start,
+`CASSINI_BUDGET_LIVED_MS` and `CASSINI_BUDGET_ABRUPT_EXIT=1` from the probe. The
+launcher prints one JSON line `{"admitted": bool}` after the budget check and
+exits; an optional `retryAfterMs` must not promise a wait that a later admission
+in the case undercuts. The runner checks the endpoint-derived record (0600,
+schema-valid, newer versions byte-for-byte untouched) after every attempt.
+`conformance/control/service_budget.py` is a stdlib reference of the record and
+its transitions, and `service-budget-fixture.py` is a reference launcher.
 
 ## Messages
 

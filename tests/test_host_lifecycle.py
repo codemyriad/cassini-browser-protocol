@@ -84,7 +84,16 @@ class HostLifecycleTests(unittest.TestCase):
         self.assertIs(case['crashBeforeListening'], True)
         self.assertEqual(len(set(case['alternateInstallations'])), 2)
         Draft202012Validator.check_schema(BUDGET_SCHEMA)
-        for scenario in [case, *VECTORS['serviceBudgetCases']]:
+        loops = []
+        for loop in VECTORS['serviceBudgetLoops']:
+            self.assertEqual(len(set(loop['installations'])), 2)
+            admitted = set(loop['expectAdmittedAtMs'])
+            self.assertLessEqual(admitted, set(range(0, loop['untilMs'] + 1, loop['everyMs'])))
+            lived = {'livedMs': loop['everyMs']} if loop.get('retiredByNextAttempt') else {}
+            loops.append(dict(name=loop['name'], attempts=[
+                dict(atMs=now, admitted=now in admitted, **(lived if now in admitted else {}))
+                for now in range(0, loop['untilMs'] + 1, loop['everyMs'])]))
+        for scenario in [case, *VECTORS['serviceBudgetCases'], *loops]:
             stored = json.dumps(scenario.get('stored'))
             for probe in scenario['attempts']:
                 with self.subTest(case=scenario.get('name', 'startupCrash'), probe=probe):

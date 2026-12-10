@@ -137,6 +137,8 @@ App/browser management is a separate persistent host, `io.codemyriad.cassini.con
 see [SPEC-CONTROL.md](SPEC-CONTROL.md). Its desktop-free VM corpus is
 `node conformance/control/run-extension.cjs`; a real control-host test launcher can run
 `python3 conformance/control/run.py /absolute/host-launcher` against isolated test IPC.
+The service-start budget runs through
+`python3 conformance/control/run-service-budget.py /absolute/host-launcher`.
 The audio protocol/corpus remain unchanged. App-side discovery uses counts without recording;
 GNOME owns page discovery, while background/relay and management transport are shared.
 

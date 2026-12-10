@@ -112,5 +112,22 @@
         {"atMs": 900000, "admitted": false}
       ]
     }
+  ],
+  "serviceBudgetLoops": [
+    {
+      "name": "alternating installations retire each other",
+      "installations": ["dev", "packaged"],
+      "everyMs": 400,
+      "untilMs": 300000,
+      "retiredByNextAttempt": true,
+      "expectAdmittedAtMs": [0, 400, 800, 60000, 120400, 240800]
+    },
+    {
+      "name": "service exits at startup",
+      "installations": ["dev", "packaged"],
+      "everyMs": 1000,
+      "untilMs": 300000,
+      "expectAdmittedAtMs": [0, 1000, 2000, 60000, 120000, 240000]
+    }
   ]
 }
