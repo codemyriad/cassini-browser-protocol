@@ -4,6 +4,7 @@ import {
   RecoveryError,
   classifyFailure,
   observeActiveContinuity,
+  observeSilenceWithdrawal,
   sanitizeFailureDetails,
 } from './support/nextcloud-talk-recovery-helpers.mjs';
 
@@ -328,4 +329,134 @@ test('observeActiveContinuity passes when continuous active renewals span the fu
   assert.equal(result.finalSignal.sequence, 125);
   assert.equal(clock.activeTimerCount(), 0);
   assert.equal(listeners.size, 0);
+});
+
+function startSilenceGate(clock, events, listeners, overrides = {}) {
+  return observeSilenceWithdrawal({
+    events,
+    startIndex: events.length,
+    subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); },
+    targetTabId: 7,
+    expectedCallGen: 'raw-call-secret',
+    expectedDocGen: 'raw-doc-secret',
+    silenceStartMs: clock.now(),
+    withdrawalDeadlineMs: 40000,
+    renewalDeadlineMs: 15000,
+    summarizeSignal: e => ({state: e.tabs[0]?.callEvidence?.state ?? null, sequence: e.sequence}),
+    alias: makeAlias(),
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    ...overrides,
+  });
+}
+
+function emitter(events, listeners) {
+  return (...batch) => {
+    events.push(...batch);
+    for (const fn of [...listeners]) fn();
+  };
+}
+
+test('observeSilenceWithdrawal passes on held active renewals followed by a fresh unknown withdrawal', async () => {
+  const clock = makeFakeClock(60000);
+  const events = [makeSignal(1)];
+  const listeners = new Set();
+  const emit = emitter(events, listeners);
+  const promise = startSilenceGate(clock, events, listeners);
+
+  // The received-media hold renews active every 1.5 s for 30 s, then the producer withdraws.
+  let seq = 2;
+  for (let t = 1500; t <= 30000; t += 1500) {
+    clock.advance(1500);
+    emit(makeSignal(seq++));
+  }
+  clock.advance(2500);
+  emit(makeSignal(seq, {state: 'unknown', reason: 'unverified', callGen: null}));
+
+  const result = await promise;
+  assert.equal(result.withdrawalMs, 32500);
+  assert.equal(result.renewalCount, 20);
+  assert.equal(result.observedSignals, 21);
+  assert.equal(result.maxRenewalGapMs, 1500);
+  assert.equal(result.withdrawal, events.at(-1));
+  assert.equal(result.withdrawalSignal.state, 'unknown');
+  assert.equal(clock.activeTimerCount(), 0);
+  assert.equal(listeners.size, 0);
+});
+
+test('observeSilenceWithdrawal never accepts a pre-silence signal and fails when publication stalls', async () => {
+  const clock = makeFakeClock(70000);
+  // A withdrawn signal published before the mute must not satisfy the gate.
+  const events = [makeSignal(1, {state: 'unknown', reason: 'unverified'})];
+  const listeners = new Set();
+  const promise = startSilenceGate(clock, events, listeners);
+
+  clock.advance(14999);
+  assert.equal(clock.activeTimerCount(), 2);
+  clock.advance(1);
+  await assert.rejects(promise, error => {
+    assert.equal(error.recoveryCode, 'renewal_stall');
+    const div = classifyFailure(error, {phase: 'sustainedSilence', tMs: 15000});
+    assert.equal(div.phase, 'sustainedSilence');
+    assert.equal(div.details.gapMs, 15000);
+    assert.equal(div.details.renewalCount, 0);
+    assert.equal(div.details.observedEvents, 0);
+    assert.equal(div.details.silenceElapsedMs, 15000);
+    return true;
+  });
+  assert.equal(clock.activeTimerCount(), 0);
+  assert.equal(listeners.size, 0);
+});
+
+test('observeSilenceWithdrawal fails when active outlives the received-media hold', async () => {
+  const clock = makeFakeClock(80000);
+  const events = [];
+  const listeners = new Set();
+  const emit = emitter(events, listeners);
+  const promise = startSilenceGate(clock, events, listeners);
+
+  for (let seq = 1; seq <= 40; seq++) {
+    clock.advance(1000);
+    if (seq < 40) emit(makeSignal(seq));
+  }
+  await assert.rejects(promise, error => {
+    assert.equal(error.recoveryCode, 'silence_withdrawal_missing');
+    const div = classifyFailure(error, {phase: 'sustainedSilence', tMs: 40000});
+    assert.equal(div.details.deadlineMs, 40000);
+    assert.equal(div.details.renewalCount, 39);
+    assert.equal(div.details.silenceElapsedMs, 40000);
+    return true;
+  });
+  assert.equal(clock.activeTimerCount(), 0);
+  assert.equal(listeners.size, 0);
+});
+
+test('observeSilenceWithdrawal rejects withdrawal without a held renewal, wrong states and identity changes', async () => {
+  const cases = [
+    ['silence_not_held', [makeSignal(1, {state: 'unknown', reason: 'unverified'})]],
+    ['unexpected_state', [makeSignal(1), makeSignal(2, {state: 'inactive', reason: 'ended'})]],
+    ['unexpected_state', [makeSignal(1), makeSignal(2, {state: 'unknown', reason: 'evidenceConflict'})]],
+    ['signal_missing_tab', [makeSignal(1), makeSignal(2, {omitTab: true})]],
+    ['generation_changed', [makeSignal(1, {callGen: 'raw-call-other'})]],
+    ['generation_changed', [makeSignal(1), makeSignal(2, {state: 'unknown', reason: 'unverified', docGen: 'raw-doc-other'})]],
+  ];
+  for (const [code, batch] of cases) {
+    const clock = makeFakeClock(90000);
+    const events = [];
+    const listeners = new Set();
+    const emit = emitter(events, listeners);
+    const promise = startSilenceGate(clock, events, listeners);
+    clock.advance(1000);
+    emit(...batch);
+    await assert.rejects(promise, error => {
+      assert.equal(error.recoveryCode, code);
+      const div = classifyFailure(error, {phase: 'sustainedSilence', tMs: 1000});
+      assert.equal(div.code, code);
+      assert.equal(JSON.stringify(div).includes('raw-'), false);
+      return true;
+    });
+    assert.equal(clock.activeTimerCount(), 0);
+    assert.equal(listeners.size, 0);
+  }
 });
