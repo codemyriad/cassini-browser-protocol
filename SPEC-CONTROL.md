@@ -288,6 +288,10 @@ a local span. An existing processed microphone span can stay open through input 
 with muted PCM gated until microphone audio returns. Without the capability an app keeps sending
 `captureLocal: false` and records Me from its own microphone, as before.
 
+Starting with extension 0.2.44, the revision 4 hook checks the peer methods before
+wrapping them. If a required method is missing or exposed through an accessor,
+the frame does not advertise a ready hook.
+
 When an independent recording stops because its page/PCM path was lost, its stop
 message adds `failureReason: "lost"`; an explicit Stop omits it. The platform can
 use this distinction for Q4 system-sound fallback in the same folder. This field
@@ -736,7 +740,7 @@ companion example: control lost at 25 s and computer-sound fallback at 27 s;
 the audio transport closed at 45 s (`PCM_STALE_AFTER`); `pageGone` at 145 s if the browser never
 returns, or restoration once it returns with a new audio transport.
 
-## Reconnect and replacement budget (D-1401; extension 0.2.44)
+## Reconnect and replacement budget (D-1401; extension 0.2.45)
 
 A host, broker service or connection that keeps going away must never turn into a
 relaunch loop. On 2026-12-10 two installations each replaced the other's browser
