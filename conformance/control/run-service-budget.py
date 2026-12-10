@@ -74,17 +74,24 @@ def launch(launcher, env):
     return report
 
 
-def check_record(budget, seeded):
+def seeded_newer(stored):
+    """Whether the case seeds a record from a newer reader (an integer version above 1)."""
+    return isinstance(stored, dict) and type(stored.get('version')) is int and stored['version'] > 1
+
+
+def check_record(budget, seeded, newer):
+    """Check the record after an attempt. `newer` comes from the seeded input, never from
+    the file now on disk, so a launcher that replaces a newer record with a valid v1 one
+    still fails."""
     if not budget.exists():
         raise AssertionError('no budget record next to the endpoint')
     if stat.S_IMODE(budget.stat().st_mode) != 0o600:
         raise AssertionError('budget record is not user-only (0600)')
-    record = json.loads(budget.read_bytes().decode('utf-8'))
-    version = record.get('version') if isinstance(record, dict) else None
-    if type(version) is int and version > 1:
-        if budget.read_bytes() != seeded:
-            raise AssertionError('a newer record was rewritten')
-    else:
+    data = budget.read_bytes()
+    if newer and data != seeded:
+        raise AssertionError('a newer record was rewritten')
+    record = json.loads(data.decode('utf-8'))
+    if not newer:
         errors = sorted(error.message for error in RECORD.iter_errors(record))
         if errors:
             raise AssertionError('budget record violates its schema: ' + errors[0])
@@ -96,7 +103,7 @@ def run_case(launcher, case):
         os.chmod(directory, 0o700)
         endpoint = Path(directory) / 'browser.sock'
         budget = Path(str(endpoint) + SUFFIX)
-        seeded = None
+        seeded, newer = None, seeded_newer(case.get('stored'))
         if 'stored' in case:
             seeded = json.dumps(case['stored']).encode()
             budget.write_bytes(seeded)
@@ -131,7 +138,7 @@ def run_case(launcher, case):
             elif report.get('retryAfterMs') is not None:
                 promises.append(now + report['retryAfterMs'])
             try:
-                record = check_record(budget, seeded)
+                record = check_record(budget, seeded, newer)
             except (AssertionError, ValueError) as error:
                 raise AssertionError(f'{where}: {error}') from None
             if 'expectHoldUntilMs' in probe and record.get('holdUntilMs') != probe['expectHoldUntilMs']:

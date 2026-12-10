@@ -574,7 +574,9 @@ attempts), and a service that crashes at startup every second for 5 min (6
 starts in 301 attempts). Neither relies on the reconnect budget or on any
 caller backing off. Four broken launchers must each fail on an admission:
 ignoring the answer, a budget per installation, a crash that does not count,
-and refusals that charge the budget. The pass criterion is the admission count,
+and refusals that charge the budget. A fifth refuses correctly but replaces a
+newer-version record with a valid v1 one, and must fail the record check, which
+decides "newer" from the seeded record rather than the file left behind. The pass criterion is the admission count,
 not CPU or elapsed time: a refused attempt exits before initialization, so CPU
 follows admitted starts. `test_host_lifecycle.py` keeps an independent oracle
 for the same vectors. A real host passes when its launcher passes the runner.

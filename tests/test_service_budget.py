@@ -144,6 +144,14 @@ class LauncherTests(unittest.TestCase):
                 self.assertIn(f'FAIL {case}: ', result.stdout)
                 self.assertIn('admitted=', result.stdout)
 
+    def test_downgrading_a_newer_record_fails(self):
+        # Refuses at every attempt as it should, but replaces the seeded v2 record with a
+        # schema-valid v1 hold. The runner must decide "newer" from the seeded record.
+        result = run('unknown version stays held', mutant='downgrade-newer')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('FAIL unknown version stays held: attempt at 0 ms: a newer record was rewritten',
+                      result.stdout)
+
     def test_runner_rejects_unknown_cases(self):
         result = run('no such case')
         self.assertNotEqual(result.returncode, 0)

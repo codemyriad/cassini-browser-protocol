@@ -18,7 +18,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import service_budget  # noqa: E402
 
-MUTANTS = {'', 'no-budget', 'per-installation', 'forget-crash', 'charge-refusal'}
+MUTANTS = {'', 'no-budget', 'per-installation', 'forget-crash', 'charge-refusal', 'downgrade-newer'}
 
 
 def main():
@@ -40,7 +40,12 @@ def main():
     record = service_budget.load(path)
     if mutant == 'no-budget':
         admitted, wait = True, 0  # charges the budget but ignores its answer
-    if service_budget.valid(record):
+    if mutant == 'downgrade-newer' and service_budget.newer(record):
+        # Treats a newer record as malformed and replaces it with a valid v1 hold that outlasts
+        # the case, so every answer stays a refusal and only the record check can tell.
+        service_budget.store(path, dict(service_budget.fresh(), holdMs=service_budget.HOLD_MAX_MS,
+                                        holdUntilMs=now + 10 * service_budget.HOLD_MAX_MS))
+    elif service_budget.valid(record):
         if mutant == 'per-installation':  # mirror it where the runner looks
             service_budget.store(service_budget.path_for(endpoint), record)
         if mutant == 'forget-crash' and admitted:
