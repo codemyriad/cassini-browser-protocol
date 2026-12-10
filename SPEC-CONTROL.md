@@ -91,7 +91,8 @@ extension message types. The extension sends no unsolicited message types beyond
 listed; new types are replies to app-initiated, capability-gated requests (for example
 `pong`, see heartbeat-v1), or user asks sent only after the app opted in on that
 connection (`recordRequest`, see popup-record-v1). A missing host uses
-bounded 1–30 second retry plus a one-minute alarm that survives MV3 worker idling; do not use
+bounded 1–30 second retry plus a one-minute alarm that survives MV3 worker idling, both
+subject to the churn budget (see "Reconnect and replacement budget"); do not use
 Chrome-150-only alarm persistence options. Permissions added: tabs (background metadata),
 alarms (reconnect). The minimum remains Chrome 116.
 
@@ -738,6 +739,39 @@ timing and the exact wire replies, independent oracle `heartbeat.py`) and the
 companion example: control lost at 25 s and computer-sound fallback at 27 s;
 the audio transport closed at 45 s (`PCM_STALE_AFTER`); `pageGone` at 145 s if the browser never
 returns, or restoration once it returns with a new audio transport.
+
+## Reconnect and replacement budget (D-1401; extension 0.2.45)
+
+A host, broker service or connection that keeps going away must never turn into a
+relaunch loop. On 2026-12-10 two installations each replaced the other's browser
+service about 2.5 times a second; every control connection lived long enough for a ping,
+the ping reset the extension's retry to 1 s, and Chrome relaunched the control host each
+time. The ordinary 1–30 s retry and its reset on a ping or command stay as they are; on
+top of them one churn budget per user control socket bounds how often anything starts:
+
+- Every connection that ends, and every launch or spawn that fails or exits, before
+  `HEALTHY_AFTER` (60 s) of life is a short end. `CHURN_LIMIT` (3) short ends within
+  `CHURN_WINDOW` (60 s) trip the budget. From then on every short end holds the next
+  attempt for `HOLD_BASE` (30 s), doubling up to `HOLD_MAX` (5 min). One connection that
+  lives `HEALTHY_AFTER`, or `HEALTHY_AFTER` of quiet after the last hold ended, clears it.
+  A ping or command does not: a flapping peer answers pings too.
+- The state is wall-clock milliseconds, persisted so it survives a process or MV3
+  worker restart (the extension uses `storage.session`, key `cassiniControlBudget`; a
+  broker keeps it in a user-only file next to its socket lock). A missing or malformed
+  record is a fresh budget; ends in the future do not count; a hold that a backwards clock
+  left longer than `HOLD_MAX` is clamped when checked, and the clamped record is
+  persisted. Nothing connects (start, retry or alarm) until the persisted record is loaded.
+- The extension waits `max(retry delay, hold)` before `connectNative`, and its one-minute
+  alarm does not connect while a hold lasts. It logs one console warning per episode
+  (no path, URL or identifier), not one per reconnect.
+- Apps apply the same budget, with the same vectors, to replacing or spawning the
+  browser service for one socket, to native hosts reconnecting to it, and to spawns that
+  crash at once. While held they keep using the running service even if it looks stale,
+  and log one warning naming both installations.
+
+Literal cases: `conformance/control/reconnect-budget-vectors.json`, independent oracle
+`reconnect_budget.py`. `ended` steps record an end and its lifetime; `check` steps reload
+the persisted record (or a literal `stored` one) and give the remaining hold.
 
 ## Result codes (D58 / R79; extension 0.2.10)
 
