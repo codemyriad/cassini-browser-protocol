@@ -3,8 +3,53 @@ import json
 from pathlib import Path
 import unittest
 
+from jsonschema import Draft202012Validator
+
 VECTORS = json.loads((Path(__file__).resolve().parents[1] /
                       'conformance/control/host-lifecycle-vectors.json').read_text())
+
+
+BUDGET_SCHEMA = json.loads((Path(__file__).resolve().parents[1] /
+                            'schemas/service-start-budget.schema.json').read_text())
+BUDGET = Draft202012Validator(BUDGET_SCHEMA)
+
+
+def fresh_budget():
+    return dict(version=1, admissionsMs=[], holdMs=0, holdUntilMs=0, pending=None)
+
+
+def record_end(state, end, now):
+    pending = state['pending']
+    state['pending'] = None
+    if end <= now:
+        duration = pending['shortHoldMs']
+        state.update(holdMs=duration, holdUntilMs=end + duration if duration else 0)
+
+
+def elect(state, now):
+    if isinstance(state, dict):
+        version = state.get('version')
+        if type(version) is int and version > 1:
+            return False, state
+    if not BUDGET.is_valid(state):
+        state = fresh_budget()
+
+    if state['pending'] is not None:
+        record_end(state, state['pending']['admittedAtMs'], now)
+    recent = [t for t in state['admissionsMs'] if now - 60_000 < t <= now]
+    state['admissionsMs'] = recent
+    state['holdUntilMs'] = min(state['holdUntilMs'], now + 300_000)
+    if now >= state['holdUntilMs'] + 60_000:
+        state.update(holdMs=0, holdUntilMs=0)
+    if now < state['holdUntilMs'] or len(recent) == 3:
+        return False, state
+
+    recent.append(now)
+    duration = min(300_000, 2 * state['holdMs'])
+    if len(recent) == 3 and not duration:
+        duration = 30_000
+    state['pending'] = dict(admittedAtMs=now, shortHoldMs=duration)
+    return True, state
 
 
 class HostLifecycleTests(unittest.TestCase):
@@ -38,18 +83,26 @@ class HostLifecycleTests(unittest.TestCase):
         case = VECTORS['startupCrash']
         self.assertIs(case['crashBeforeListening'], True)
         self.assertEqual(len(set(case['alternateInstallations'])), 2)
-        recent = []
-        hold = 0
-        until = 0
-        for probe in case['attempts']:
-            now = probe['atMs']
-            recent = [t for t in recent if t > now - 60_000]
-            if now >= until + 60_000:
-                hold = 0
-            admit = now >= until and len(recent) < 3
-            self.assertIs(admit, probe['admitted'], probe)
-            if admit:
-                recent.append(now)
-                if len(recent) == 3 or hold:
-                    hold = min(300_000, hold * 2) if hold else 30_000
-                    until = now + hold
+        Draft202012Validator.check_schema(BUDGET_SCHEMA)
+        for scenario in [case, *VECTORS['serviceBudgetCases']]:
+            stored = json.dumps(scenario.get('stored'))
+            for probe in scenario['attempts']:
+                with self.subTest(case=scenario.get('name', 'startupCrash'), probe=probe):
+                    now = probe['atMs']
+                    admitted, state = elect(json.loads(stored), now)
+                    self.assertIs(admitted, probe['admitted'])
+                    lifetime = probe.get('livedMs')
+                    if lifetime is not None:
+                        self.assertTrue(admitted)
+                        if lifetime >= 60_000:
+                            state.update(holdMs=0, holdUntilMs=0, pending=None)
+                        elif not probe.get('abruptExit'):
+                            end = now + lifetime
+                            record_end(state, end, end)
+                    if state['version'] == 1:
+                        BUDGET.validate(state)
+                    else:
+                        self.assertEqual(state, json.loads(stored))
+                    if 'expectHoldUntilMs' in probe:
+                        self.assertEqual(state['holdUntilMs'], probe['expectHoldUntilMs'])
+                    stored = json.dumps(state)

@@ -44,5 +44,73 @@
       {"atMs": 1140002, "admitted": true},
       {"atMs": 1140003, "admitted": false}
     ]
-  }
+  },
+  "serviceBudgetCases": [
+    {
+      "name": "third start exits after 50 s",
+      "attempts": [
+        {"atMs": 0, "admitted": true},
+        {"atMs": 1, "admitted": true},
+        {"atMs": 2, "admitted": true, "livedMs": 50000},
+        {"atMs": 80001, "admitted": false},
+        {"atMs": 80002, "admitted": true}
+      ]
+    },
+    {
+      "name": "third start survives 61 s",
+      "attempts": [
+        {"atMs": 0, "admitted": true},
+        {"atMs": 1, "admitted": true},
+        {"atMs": 2, "admitted": true, "livedMs": 61000},
+        {"atMs": 61002, "admitted": true}
+      ]
+    },
+    {
+      "name": "healthy start clears active backoff at 60 s",
+      "attempts": [
+        {"atMs": 0, "admitted": true},
+        {"atMs": 1, "admitted": true},
+        {"atMs": 2, "admitted": true},
+        {"atMs": 60000, "admitted": true, "livedMs": 60000, "abruptExit": true},
+        {"atMs": 120000, "admitted": true},
+        {"atMs": 120001, "admitted": true},
+        {"atMs": 120002, "admitted": true},
+        {"atMs": 120003, "admitted": false, "expectHoldUntilMs": 150002}
+      ]
+    },
+    {
+      "name": "future admissions and unrecorded end",
+      "stored": {"version": 1, "admissionsMs": [900000, 900000, 900000], "holdMs": 0, "holdUntilMs": 0, "pending": {"admittedAtMs": 900000, "shortHoldMs": 30000}},
+      "attempts": [
+        {"atMs": 1000, "admitted": true},
+        {"atMs": 1001, "admitted": true},
+        {"atMs": 1002, "admitted": true},
+        {"atMs": 1003, "admitted": false, "expectHoldUntilMs": 31002}
+      ]
+    },
+    {
+      "name": "backwards clock clamps persisted hold",
+      "stored": {"version": 1, "admissionsMs": [900000], "holdMs": 300000, "holdUntilMs": 1200000, "pending": null},
+      "attempts": [
+        {"atMs": 1000, "admitted": false, "expectHoldUntilMs": 301000},
+        {"atMs": 300999, "admitted": false, "expectHoldUntilMs": 301000},
+        {"atMs": 301000, "admitted": true}
+      ]
+    },
+    {
+      "name": "malformed v1 starts fresh",
+      "stored": {"version": 1, "admissionsMs": false},
+      "attempts": [
+        {"atMs": 0, "admitted": true}
+      ]
+    },
+    {
+      "name": "unknown version stays held",
+      "stored": {"version": 2},
+      "attempts": [
+        {"atMs": 0, "admitted": false},
+        {"atMs": 900000, "admitted": false}
+      ]
+    }
+  ]
 }

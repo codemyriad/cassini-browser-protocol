@@ -48,20 +48,50 @@ timeout, or when idle after detecting a change to **its own** installation.
 Active recording or capture work prevents an idle shutdown. An update to a
 different installation has no bearing on the running service.
 
-At service start, after election and before expensive initialization, atomically
-check and charge one persistent budget shared by every caller and installation
-of that user. Allow at most three admitted starts in any rolling 60 s (a start
-exactly 60 s old has expired). A crash before publishing the endpoint still
-counts. Budget refusal exits cheaply. If the third admitted start in the window ends before 60 s of life,
-hold further starts for 30 s. During this episode each subsequent short end
-doubles the hold from that end, up to 5 min;
-both the rolling limit and the hold must permit the next start. Persist the
-hold across launching processes. A denied attempt neither charges a start nor
-extends the hold. Record the admission before launch so that the next election
-can account for an abrupt startup exit even without shutdown cleanup. A service healthy for 60 s, or 60 s of quiet after a hold
-expires, resets backoff. Connecting to an incumbent is always allowed and
-consumes no start. Implementations must enforce this at the common start point
-even when callers ignore the retry delay.
+After winning election and before expensive initialization, every candidate
+checks and charges the same persistent service-start budget. Admit at most
+three starts in the rolling interval (now − 60 s, now], including orderly
+relaunches and crashes before endpoint publication. An incumbent accepts
+connections independently of the budget. On refusal, exit cheaply and report
+temporary service unavailability to the caller. A refused attempt consumes no
+admission and never extends a hold.
+
+The endpoint owns the budget location across installations. For a Unix socket,
+append the literal suffix `.start-budget.json` to the full socket path. Keep
+the file user-only (0600) in the endpoint's user-only directory, including
+across socket removal. Other IPC transports must map their common per-user
+endpoint to an equivalently protected persistent record. In conformance all
+launchers derive the file from `CASSINI_CONTROL_SOCKET` by the same suffix
+rule. Only the endpoint is supplied to clients. Serialize budget updates with
+endpoint election/ownership and atomically replace the complete UTF-8 JSON
+record defined by `schemas/service-start-budget.schema.json`.
+
+A missing or malformed v1 record starts fresh (empty admissions, zero hold
+duration and deadline, no pending start). A positive integer version other
+than 1 takes precedence over v1 validation: refuse new starts and preserve the
+record for a compatible reader. Timestamps are Unix epoch milliseconds.
+Apply these rules at the common start point even if callers ignore retry delays:
+
+1. Under election, recover the previous owner's pending start, if any. An
+   abrupt exit without a recorded end counts as a short end **at admission**,
+   regardless of when the next candidate discovers it. Consume the pending
+   entry exactly once. Disregard future admissions and future end times.
+2. Clamp a remaining hold longer than 5 min to now + 5 min and persist the
+   corrected deadline even on refusal. At or after 60 s of quiet following the
+   hold deadline, clear the backoff. Admit only if the deadline has passed
+   (equality permits admission) and fewer than three recent admissions remain.
+3. Before launch, persist the pruned admissions plus this start and a pending
+   entry with its admission time and the hold duration to apply on a short
+   end. During backoff this duration is twice the previous hold, capped at
+   5 min. Outside backoff it is 30 s for the third admission in the window
+   and zero otherwise. A zero duration starts no episode.
+4. On a recorded short exit, consume the pending entry and set the duration
+   and deadline from its saved duration and the actual end time (both fields
+   zero for no hold). Recovery in step 1 applies this same transition. A
+   future end is discarded without imposing its hold. A service still running
+   at 60 s of elapsed life atomically writes its healthy mark by clearing
+   `pending` and both hold fields, retaining the admissions. Absence of that
+   mark leaves the short-end rule in force, including after a crash.
 
 Examples of platform mechanisms (non-normative):
 
@@ -81,8 +111,12 @@ client termination attempts (including unsuccessful ones). Keep the incumbent
 available across the convergence, election and mismatch probes with idle timeout
 disabled for the fixture. In each convergence round, exercise each listed client first from one installation
 and then from the other. The two installations share a protocol unless overridden.
-In the crash case each admitted service exits immediately; every attempt uses a
-fresh process, retaining only the shared persistent state.
+In the budget cases, seed the endpoint-derived file with `stored` when
+present. Alternate installations in fresh processes. By default an admitted
+service crashes before listening without writing an end. With `livedMs` it
+runs for that elapsed time, writing the healthy mark when due. It records
+its end at admission + lifetime unless `abruptExit` skips exit cleanup. Check
+any `expectHoldUntilMs` on disk immediately after the probe.
 
 ## Messages
 
