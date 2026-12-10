@@ -1,0 +1,48 @@
+{
+  "convergence": {
+    "installations": ["packaged", "dev"],
+    "clients": ["appWatcher", "controlHost", "audioHost", "settings", "setup", "audioProxy", "appUpdater"],
+    "operation": "connectAndReadStatus",
+    "firstRoundMs": 0,
+    "lastRoundMs": 60000,
+    "roundIntervalMs": 1000,
+    "expect": {"status": "compatible", "sameInstance": true, "minStarts": 1, "maxStarts": 2, "clientTerminationAttempts": 0}
+  },
+  "incumbentWins": {
+    "start": "packaged",
+    "startWhileListening": "dev",
+    "expect": {"candidateOutcomes": ["connected", "exited"], "sameInstance": true, "starts": 1, "clientTerminationAttempts": 0}
+  },
+  "protocolMismatch": {
+    "start": "packaged",
+    "serviceProtocol": 3,
+    "connectFrom": "dev",
+    "clientProtocols": [2, 4],
+    "expect": {"status": "incompatible", "sameInstance": true, "starts": 1, "clientTerminationAttempts": 0}
+  },
+  "startupCrash": {
+    "alternateInstallations": ["dev", "packaged"],
+    "crashBeforeListening": true,
+    "attempts": [
+      {"atMs": 0, "admitted": true},
+      {"atMs": 1, "admitted": true},
+      {"atMs": 2, "admitted": true},
+      {"atMs": 30002, "admitted": false},
+      {"atMs": 59999, "admitted": false},
+      {"atMs": 60000, "admitted": true},
+      {"atMs": 60001, "admitted": false},
+      {"atMs": 119999, "admitted": false},
+      {"atMs": 120000, "admitted": true},
+      {"atMs": 239999, "admitted": false},
+      {"atMs": 240000, "admitted": true},
+      {"atMs": 479999, "admitted": false},
+      {"atMs": 480000, "admitted": true},
+      {"atMs": 779999, "admitted": false},
+      {"atMs": 780000, "admitted": true},
+      {"atMs": 1140000, "admitted": true},
+      {"atMs": 1140001, "admitted": true},
+      {"atMs": 1140002, "admitted": true},
+      {"atMs": 1140003, "admitted": false}
+    ]
+  }
+}
