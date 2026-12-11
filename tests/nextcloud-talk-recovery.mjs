@@ -199,6 +199,12 @@ async function setTalkMuted(page, muted) {
   }
 }
 
+// Waits (failure-only bound) until Talk's own control shows the requested mute state.
+async function confirmTalkMuted(page, muted) {
+  const pattern = muted ? /^Unmute(?: audio)?(?: \(.*\))?$/i : /^Mute(?: audio)?(?: \(.*\))?$/i;
+  await page.getByRole('button', {name: pattern}).first().waitFor({state: 'visible', timeout: 15000});
+}
+
 async function inspectPopup(popup) {
   await recheckPopup(popup);
   return popup.evaluate(() => ({
@@ -218,7 +224,7 @@ const report = {
   extensionVersion: manifest.version,
   diagnosticOnly,
   incidentWindowMs,
-  silenceWindowMs,
+  silenceWithdrawalDeadlineMs,
   phases: {},
   cases: [],
   divergence: null,
@@ -306,6 +312,7 @@ try {
   }
   phase = 'remoteSilence';
   for(const remote of remotePages) await setTalkMuted(remote,true);
+  await Promise.all(remotePages.map(remote => confirmTalkMuted(remote, true)));
   // The generated local microphone supplies silent PCM while all remote mics are muted.
   const silenceTarget = await recordedMs('local') + silenceWindowMs;
   await until(async ()=>(await recordedMs('local'))>=silenceTarget,'sustained_remote_silence',silenceWindowMs+30000);
@@ -330,7 +337,7 @@ try {
   const finalManifest = JSON.parse(await readFile(path.join(directory, 'session.json'), 'utf8'));
   const remoteTracks = finalManifest.tracks.filter(t => t.kind === 'remote');
   const localTracks = finalManifest.tracks.filter(t => t.kind === 'local');
-  // Phase 2 intentionally mutes all 4 remote peers for 40 s, which can legitimately record
+  // Phase 2 intentionally mutes all 4 remote peers for the silence window, which can legitimately record
   // a silence/stall warning (state='interrupted', non-I/O) while keeping all 5 tracks and user stop reason.
   assert.ok(['completed', 'interrupted'].includes(finalManifest.state), `unexpected manifest state=${finalManifest.state}`);
   assert.notEqual(finalManifest.problemKind, 'io', 'saved session must not suffer an I/O failure');
