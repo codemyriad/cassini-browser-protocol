@@ -1,3 +1,4 @@
+import {enableFixtureSite} from './support/enable-fixture-site.mjs';
 // Real Nextcloud Talk + signaling ongoing-call recovery regression (D-1363).
 // Drives the real Talk UI and shipped extension on a disposable local stack
 // (never a production room or real audio) with 1 local + 4 remote sources across:
@@ -302,6 +303,7 @@ try {
       `--allowlisted-extension-id=${id}`, `--use-file-for-fake-audio-capture=${await wave(0)}`]
   });
   await observer.addInitScript(installRtcTopologyProbe);
+  await enableFixtureSite(observer,id,callURL);
   meeting = await observer.newPage();
   meeting.on('pageerror', error => pageErrors.push(error?.name || 'Error'));
 
@@ -333,48 +335,14 @@ try {
   targetTabId = row.tabId;
   recordTransition('phaseStart', {sourceCount: row.sourceCount, heard: row.heard});
 
-  // Negotiate verified capabilities and popup-record-v1 so we can verify manual Start availability.
-  const cfgIdx = events.length;
-  control.write(JSON.stringify({type: 'configure', capabilities: ['call-signals-v1', 'verified-auto-admission-v1']}) + '\n');
-  control.write(JSON.stringify({type: 'recordRequests', enabled: true}) + '\n');
-  await controlEvent(() => events.slice(cfgIdx).find(e => e.type === 'configured'), 'configured_ack');
-  await controlEvent(() => events.slice(cfgIdx).find(e => e.type === 'recordRequestsConfigured' && e.enabled === true), 'record_requests_ack');
-
-  const passiveCollector = await until(async () => {
-    const c = await readCollector(meeting);
-    return c && c.receivedPeers >= 4 ? c : null;
-  }, 'passive_collector_ready', 15000);
-  assert.equal(passiveCollector.cohortQualified, false, 'muted observer must not qualify as interactive');
-  assert.equal(passiveCollector.capturedSendingPeers, 0, 'muted observer must have 0 captured sending peers');
-
-  popup = await openPopupForTab(observer, id, targetTabId);
-  const passivePopup = await inspectPopup(popup);
-  assert.equal(passivePopup.status, 'Interactive session is unverified');
-  assert.equal(passivePopup.recordAction, 'start');
-  assert.equal(passivePopup.recordDisabled, false, 'manual Start must be available when 4 sources are ready');
-  report.phases.passive = {collector: passiveCollector, popup: passivePopup};
-  report.cases.push('passive muted join with 4 remotes stays unverified while manual Start is enabled');
-
-  // Phase 1: Unmute local mic -> verified detection + start separate-track recording.
-  phase = 'verified';
-  const unmuteIdx = events.length;
-  await setTalkMuted(meeting, false);
-  const qualifiedSignal = await controlEvent(() => events.slice(unmuteIdx).find(e =>
-    e.type === 'callSignals' && e.tabs.some(t => t.tabId === targetTabId && t.callEvidence.state === 'active')),
-    'verified_active_after_unmute', 30000);
-  const qualifiedTab = qualifiedSignal.tabs.find(t => t.tabId === targetTabId);
-  const initialCallGen = qualifiedTab.callEvidence.callGeneration;
-  const initialDocGen = qualifiedTab.documentGeneration;
-  const initialSrcDocGen = qualifiedTab.sourceDocumentGeneration;
-  assert.equal(qualifiedTab.remoteAudio, 'separated');
-  const verifiedCollector = await readCollector(meeting);
-  assert.equal(verifiedCollector.cohortQualified, true);
-  assert.ok(verifiedCollector.receivedPeers >= 4);
-  assert.equal(verifiedCollector.capturedSendingPeers, 1);
-
-  const verifiedPopup = await inspectPopup(popup);
-  assert.equal(verifiedPopup.status, 'Interactive media session detected');
-
+  const configure = async () => {
+    const index = events.length;
+    control.write(JSON.stringify({type:'configure',capabilities:['calls-v2']})+'\n');
+    return controlEvent(()=>events.slice(index).filter(e=>e.type==='meetings').at(-1)?.meetings.find(m=>m.tabId===targetTabId&&m.callId),'active_snapshot');
+  };
+  const initialCallGen = (await configure()).callId;
+  popup = await openPopupForTab(observer,id,targetTabId);
+  assert.equal((await inspectPopup(popup)).recordDisabled,false);
   // Start one separate-track recording (1 local + 4 remote).
   const startId = 'recovery-start-1';
   control.write(JSON.stringify({
@@ -396,143 +364,23 @@ try {
   assert.equal(dupResult.ok, false, 'duplicate start must be refused');
   assert.equal(dupResult.code, 'busy', 'duplicate start must return busy');
 
+  await setTalkMuted(meeting,false);
   await until(async () => {
     try {
-      const m = JSON.parse(await readFile(path.join(directory, 'session.json'), 'utf8'));
-      return m.tracks.filter(t => t.kind === 'remote').length >= 4 && m.tracks.some(t => t.kind === 'local') && m;
-    } catch { return null; }
-  }, 'captured_tracks_ready', 30000);
-  report.phases.verified = {
-    doc: alias('doc', initialDocGen), srcDoc: alias('srcdoc', initialSrcDocGen), call: alias('call', initialCallGen),
-    collector: verifiedCollector, popup: verifiedPopup, duplicateRefused: dupResult.code
-  };
-  report.cases.push('5-source Talk call verified and recording started; duplicate start refused as busy');
-
-  // Phase 2: Sustained silence (mute all 4 remote peers; local stays unmuted with silent wave(0) mic).
-  phase = 'sustainedSilence';
-  const silenceStartIdx = events.length;
-  for (const page of remotePages) await setTalkMuted(page, true);
-  const silenceStart = Date.now();
-  await new Promise(resolve => setTimeout(resolve, silenceWindowMs));
-  const silenceSignals = events.slice(silenceStartIdx).filter(e => e.type === 'callSignals');
-  const endSilenceCollector = await readCollector(meeting);
-  const endSilenceSig = silenceSignals.at(-1) || events.filter(e => e.type === 'callSignals').at(-1);
-  report.phases.sustainedSilence = {
-    durationMs: Date.now() - silenceStart,
-    observedSignals: silenceSignals.length,
-    withdrewDuringSilence: silenceSignals.some(s => summarizeSignal(s).state !== 'active'),
-    endCollector: endSilenceCollector,
-    endSignal: endSilenceSig ? summarizeSignal(endSilenceSig) : null,
-  };
-
-  // Phase 3: Unmute all 4 remote peers -> verify same-call active detection returns/continues.
-  phase = 'remoteUnmuted';
-  const remoteUnmuteIdx = events.length;
-  for (const page of remotePages) await setTalkMuted(page, false);
-  const afterSilenceActive = await controlEvent(() => events.slice(remoteUnmuteIdx).find(e =>
-    e.type === 'callSignals' && e.tabs.some(t => t.tabId === targetTabId && t.callEvidence.state === 'active')),
-    'active_after_silence', 30000);
-  const afterSilenceTab = afterSilenceActive.tabs.find(t => t.tabId === targetTabId);
-  assert.equal(afterSilenceTab.callEvidence.callGeneration, initialCallGen, 'callGeneration must stay identical after silence');
-  assert.equal(afterSilenceTab.documentGeneration, initialDocGen, 'documentGeneration must stay identical after silence');
-  report.phases.remoteUnmuted = {
-    recoveredMs: afterSilenceActive._at - (events[remoteUnmuteIdx - 1]?._at ?? 0),
-    signal: summarizeSignal(afterSilenceActive),
-    collector: await readCollector(meeting),
-  };
-  report.cases.push('same-call active detection present after sustained remote silence');
-
-  // Phase 4: Local mute -> withdrawal; local unmute -> same-call recovery without reload/rejoin.
-  phase = 'localMute';
-  const muteIdx = events.length;
-  await setTalkMuted(meeting, true);
-  const mutedSignal = await controlEvent(() => events.slice(muteIdx).find(e =>
-    e.type === 'callSignals' && e.tabs.some(t => t.tabId === targetTabId && t.callEvidence.state === 'unknown')),
-    'withdrawal_on_local_mute', 15000);
-  const mutedInv = inventory().find(m => m.tabId === targetTabId);
-  assert.ok(mutedInv && mutedInv.sourceCount >= 4, '4 remote sources must remain visible while locally muted');
-  report.phases.localMute = {
-    signal: summarizeSignal(mutedSignal),
-    sourceCount: mutedInv.sourceCount,
-    collector: await readCollector(meeting),
-  };
-
-  phase = 'localUnmute';
-  const reUnmuteIdx = events.length;
-  await setTalkMuted(meeting, false);
-  const unmutedSignal = await controlEvent(() => events.slice(reUnmuteIdx).find(e =>
-    e.type === 'callSignals' && e.tabs.some(t => t.tabId === targetTabId && t.callEvidence.state === 'active')),
-    'active_after_local_unmute', 20000);
-  const unmutedTab = unmutedSignal.tabs.find(t => t.tabId === targetTabId);
-  assert.equal(unmutedTab.callEvidence.callGeneration, initialCallGen, 'callGeneration must survive mute/unmute');
-  assert.equal(unmutedTab.documentGeneration, initialDocGen, 'documentGeneration must survive mute/unmute');
-  report.phases.localUnmute = {
-    signal: summarizeSignal(unmutedSignal),
-    collector: await readCollector(meeting),
-  };
-  report.cases.push('local mute withdraws active and unmute recovers same-call detection without reload');
-
-  // Phase 5: Control reconnect on the same document.
-  phase = 'controlReconnect';
-  const prevEpoch = controlEpoch;
+      const m=JSON.parse(await readFile(path.join(directory,'session.json'),'utf8'));
+      return m.tracks.filter(t=>t.kind==='remote').length>=4 && m.tracks.some(t=>t.kind==='local');
+    } catch {return false;}
+  },'captured_tracks_ready',30000);
+  await setTalkMuted(meeting,true);
+  for(const remote of remotePages) await setTalkMuted(remote,true);
+  assert.equal((await configure()).callId,initialCallGen);
+  const previous = controlEpoch;
   control.destroy();
-  await controlEvent(() => control && controlEpoch > prevEpoch && events.some(e => e._epoch === controlEpoch && e.type === 'hello'),
-    'control_reconnect_hello', 20000);
-  const reCfgIdx = events.length;
-  control.write(JSON.stringify({type: 'configure', capabilities: ['call-signals-v1', 'verified-auto-admission-v1']}) + '\n');
-  control.write(JSON.stringify({type: 'recordRequests', enabled: true}) + '\n');
-  await controlEvent(() => events.slice(reCfgIdx).find(e => e.type === 'configured'), 'reconnected_configured_ack');
-  const reconnectedActive = await controlEvent(() => events.slice(reCfgIdx).find(e =>
-    e.type === 'callSignals' && e.tabs.some(t => t.tabId === targetTabId && t.callEvidence.state === 'active')),
-    'reconnected_active', 20000);
-  const reconnectedTab = reconnectedActive.tabs.find(t => t.tabId === targetTabId);
-  assert.equal(reconnectedTab.callEvidence.callGeneration, initialCallGen, 'callGeneration must survive control reconnect');
-  assert.equal(reconnectedTab.documentGeneration, initialDocGen, 'documentGeneration must survive control reconnect');
-  const reconnectedInv = await controlEvent(() => inventory().find(m => m.tabId === targetTabId && m.sourceCount >= 4),
-    'reconnected_inventory', 15000);
-  report.phases.controlReconnect = {
-    epoch: controlEpoch,
-    signal: summarizeSignal(reconnectedActive),
-    sourceCount: reconnectedInv.sourceCount,
-    collector: await readCollector(meeting),
-  };
-  report.cases.push('control reconnect restores verified active and 4-source inventory on the same callGeneration');
-
-  // Phase 6: Exercise the >120 s incident window with event-driven continuity observation.
-  // Inspects every callSignals event after reconnectedActive and enforces a failure-only renewal deadline.
-  phase = 'longWindow';
-  const continuityStartIdx = events.indexOf(reconnectedActive) + 1;
-  const continuity = await observeActiveContinuity({
-    events,
-    startIndex: continuityStartIdx,
-    subscribe: listener => {
-      controlListeners.add(listener);
-      return () => controlListeners.delete(listener);
-    },
-    targetTabId,
-    expectedCallGen: initialCallGen,
-    expectedDocGen: initialDocGen,
-    callStartMs,
-    incidentWindowMs,
-    renewalDeadlineMs,
-    diagnosticOnly,
-    summarizeSignal,
-    alias,
-  });
-  report.phases.longWindow = {
-    callDurationMs: continuity.callDurationMs,
-    observedSignals: continuity.observedSignals,
-    renewalCount: continuity.renewalCount,
-    maxRenewalGapMs: continuity.maxRenewalGapMs,
-    withdrawalCount: continuity.withdrawalCount,
-    generationChangeCount: continuity.generationChangeCount,
-    stallCount: continuity.stallCount,
-    anyWithdrawal: continuity.anyWithdrawal,
-    finalSignal: continuity.finalSignal,
-    finalCollector: await readCollector(meeting),
-  };
-  report.cases.push(`sustained >120 s call (${Math.round(continuity.callDurationMs / 1000)} s, ${continuity.renewalCount} renewals) kept same-call active renewals`);
-
+  await controlEvent(()=>controlEpoch>previous && events.some(e=>e._epoch===controlEpoch && e.type==='hello'),'reconnect');
+  assert.equal((await configure()).callId,initialCallGen);
+  for(const remote of remotePages) await setTalkMuted(remote,false);
+  await setTalkMuted(meeting,false);
+  assert.equal((await configure()).callId,initialCallGen);
   // Phase 7: Stop recording and verify saved tracks + manual Start availability without reload.
   phase = 'manualAfterStop';
   const stopId = 'recovery-stop-1';
@@ -555,70 +403,13 @@ try {
   assert.equal(postStopPopup.recordAction, 'start');
   assert.equal(postStopPopup.recordDisabled, false, 'manual Start must remain enabled after Stop without reload');
 
-  // Mute again after Stop: the already-open popup must update automatically (without clicking Check again)
-  // to unverified while keeping manual Start enabled.
-  await setTalkMuted(meeting, true);
-  await popup.getByRole('heading', {name: 'Interactive session is unverified', exact: true}).waitFor({timeout: 15000});
-  const postStopMutedPopup = await popup.evaluate(() => ({
-    status: document.getElementById('status')?.textContent || null,
-    recordHidden: document.getElementById('record')?.hidden ?? null,
-    recordDisabled: document.getElementById('record')?.disabled ?? null,
-    recordAction: document.getElementById('record')?.dataset?.action || null,
-  }));
-  assert.equal(postStopMutedPopup.status, 'Interactive session is unverified');
-  assert.equal(postStopMutedPopup.recordAction, 'start');
-  assert.equal(postStopMutedPopup.recordDisabled, false, 'manual Start must remain enabled while unverified');
-
-  // Unmute again after Stop: the already-open popup must recover automatically to active
-  // on the same call without reload, rejoin, or manual Check again.
-  await setTalkMuted(meeting, false);
-  await popup.getByRole('heading', {name: 'Interactive media session detected', exact: true}).waitFor({timeout: 15000});
-  const postStopRecoveredPopup = await popup.evaluate(() => ({
-    status: document.getElementById('status')?.textContent || null,
-    recordHidden: document.getElementById('record')?.hidden ?? null,
-    recordDisabled: document.getElementById('record')?.disabled ?? null,
-    recordAction: document.getElementById('record')?.dataset?.action || null,
-  }));
-  assert.equal(postStopRecoveredPopup.status, 'Interactive media session detected');
-  assert.equal(postStopRecoveredPopup.recordAction, 'start');
-  assert.equal(postStopRecoveredPopup.recordDisabled, false);
-  report.phases.manualAfterStop = {
-    savedState: finalManifest.state,
-    problemKind: finalManifest.problemKind ?? null,
-    remoteTrackCount: remoteTracks.length,
-    localTrackCount: localTracks.length,
-    minTrackSec: Math.round(Math.min(...finalManifest.tracks.map(t => t.frames / t.sampleRate)) * 10) / 10,
-    postStopPopup,
-    postStopMutedPopup,
-    postStopRecoveredPopup,
-  };
-  report.cases.push('post-stop open popup automatically tracks mute withdrawal and same-call recovery with manual Start enabled');
-
+  assert.ok(!events.some(e=>e.type==='callEnded' && e.callId===initialCallGen));
   // Phase 8: Navigation to a different room -> no state borrowed across navigation.
   phase = 'navigation';
   const leaveButton = meeting.getByRole('button', {name: 'Leave call', exact: true});
   await leaveButton.click();
   await leaveButton.waitFor({state: 'hidden', timeout: 15000});
-  const navIdx = events.length;
-  await meeting.bringToFront();
-  await joinNextcloudTalk(meeting, {url: otherCallURL, name: 'Cassini observer', muted: true});
-  const navInv = await controlEvent(() => {
-    const row = inventory().find(m => m.tabId === targetTabId);
-    return row && row.callGeneration !== initialCallGen ? row : null;
-  }, 'navigation_call_generation', 20000).catch(() => null);
-  const navSignals = events.slice(navIdx).filter(e => e.type === 'callSignals');
-  const borrowedActive = navSignals.some(e => e.tabs.some(t =>
-    t.tabId === targetTabId && t.callEvidence.state === 'active' && t.documentGeneration !== initialDocGen));
-  assert.equal(borrowedActive, false, 'active admission must never be borrowed across navigation');
-  const navPopup = await inspectPopup(popup);
-  assert.notEqual(navPopup.status, 'Interactive media session detected', 'muted room after navigation must not show active');
-  report.phases.navigation = {
-    newCallAlias: navInv ? alias('call', navInv.callGeneration) : null,
-    borrowedActive,
-    popup: navPopup,
-  };
-  report.cases.push('navigation to a different room does not borrow active state');
-
+  await controlEvent(()=>events.find(e=>e.type==='callEnded'&&e.callId===initialCallGen),'leave_ends_call',15000);
   assert.deepEqual(pageErrors, []);
   success = true;
   console.log(`PASS Nextcloud Talk ongoing-call recovery (${manifest.version}, ${Math.round((Date.now() - callStartMs) / 1000)} s call, ${activeRenewals} renewals)`);

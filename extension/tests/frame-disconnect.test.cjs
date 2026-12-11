@@ -27,7 +27,7 @@ for(const message of [bfcache,'The frame unexpectedly disappeared.',undefined]) 
    const stops=app.audio[0].sent.filter(p=>p.type==='stop');
    assert.equal(stops.length,1);assert.equal(stops[0].failureReason,'lost');assert.equal(stops[0].cause,'frameClosed');
    assert.equal(app.audio[0].closed,true);assert.equal(app.api.frames.size,0);
-   await app.api.repairTab(2,0);assert.equal(app.api.browserHealth().tabs[0].state,'reloadRequired');
+   assert.equal(app.api.browserHealth().state,'idle');
   }finally{await app.api.stop();app.close()}
  });
 }

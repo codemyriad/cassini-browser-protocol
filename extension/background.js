@@ -124,7 +124,11 @@ function updateCall(tabId, next, reason) {
     if (appControl.port && appControl.callsV2) appControl.send(appControl.port,
       {type, tabId, callId, ...(end ? {reason:end} : {})});
   };
-  if (last) publish("callEnded", last, reason);
+  if (last) {
+    publish("callEnded", last, reason);
+    const pending = pendingStarts.get(tabId)?.session;
+    if (pending && !pending.ready && pending.callGeneration === last) pending.callChanged = true;
+  }
   if (next) { activeCalls.set(tabId, next); publish("callStarted", next); }
   else activeCalls.delete(tabId);
 }
@@ -140,6 +144,7 @@ function attachFrame(frame) {
   if (!frames.has(frame) || !relayReady(frame)) return;
   const current = sessions.get(frame.tabId);
   if (current?.ready && current.mode === "tracks" && !current.stopping && !current.frames.has(frame)) {
+    frame.topDocumentId = documentFor(frame.tabId);
     current.frames.add(frame);
     frame.port.postMessage({type:"start",token:current.token,origin:current.origin,captureLocal:current.captureLocal,sourceOutcomes:current.sourceOutcomes});
   }
@@ -154,11 +159,19 @@ function browserHealth() {
   return {worker:"ready", nativeControl:appControl.port ? "connected" : "disconnected", extensionVersion, extensionInstance,
     ...companionDiagnostics, state:tabs.some(tab => tab.state === "ready") ? "ready" : tabs.length ? "checking" : "idle", tabs};
 }
+function eligibleFrame(entry, entries) {
+  while (entry) {
+    if (lookup(entry.url)) return true;
+    if (!["about:blank","about:srcdoc"].includes(entry.url) || entry.parentFrameId < 0) return false;
+    entry = entries.find(parent => parent.frameId === entry.parentFrameId);
+  }
+  return false;
+}
 async function connectTabOnDemand(tabId) {
   await sitesReady;
   const entries = await chrome.webNavigation.getAllFrames({tabId}).catch(() => []);
   for (const entry of entries || []) {
-    if (!entry.documentId || !lookup(entry.url) || [...frames].some(frame => !frame.obsolete && frame.browserDocumentId === entry.documentId)) continue;
+    if (!entry.documentId || !eligibleFrame(entry, entries) || [...frames].some(frame => !frame.obsolete && frame.browserDocumentId === entry.documentId)) continue;
     const target = {tabId, documentIds:[entry.documentId]};
     try {
       await chrome.scripting.executeScript({target, world:"MAIN", files:["page-hook.js"]});
@@ -445,13 +458,15 @@ async function requestRecording(action, tabId) {
     try { tab = await chrome.tabs.get(tabId); }
     catch { throw refused("That meeting is no longer available.", "gone"); }
     if (!/^https?:/.test(tab?.url || "")) throw refused("Open the meeting tab first. Recording works on web pages only.", "notWebPage");
+    if (!appControl.callsV2 && ![...frames].some(frame => frame.tabId === tabId && relayReady(frame) && frame.sourceCount > 0))
+      throw refused("No audio is available from that meeting yet.", "noSources");
     if (!listed.has(tabId) && ![...frames].some(frame => frame.tabId === tabId)) throw refused("Choose a meeting to record.", "gone");
     const callId = activeCalls.get(tabId);
     build = () => {
       if (sessions.has(tabId) || pendingStartFor(tabId) || activeCalls.get(tabId) !== callId)
         throw refused("The meeting changed before Cassini could start. Try again.", "gone");
       if (appControl.callsV2) return {action, tabId, ...(callId ? {callId} : {})};
-      return {action, tabId, callGeneration:callId || documentFor(tabId), title:tab.title || "Meeting", url:tab.url};
+      return {action, tabId, callGeneration:callId || documentFor(tabId), documentGeneration:documentFor(tabId), pageState:pageState(tabId), title:tab.title || "Meeting", url:tab.url};
     };
   } else {
     // Stop is bound to the capture (or pending start) the user clicked Stop
@@ -533,7 +548,7 @@ async function stop(session = firstSession(), reason = "user") {
     } finally {
       session.host?.close();
       if (sessions.get(session.tabId) === session) sessions.delete(session.tabId);
-    transition(session.tabId, "recordingStopped", reason);
+      transition(session.tabId, "recordingStopped", reason);
       saved.set(session.tabId, lastStatus);
       if (saved.size > 100) saved.delete(saved.keys().next().value);
       await persistSessions().catch(() => { lastStatus.message += " Cassini could not update recording status."; });
@@ -578,7 +593,7 @@ async function start(mode, tabId = null, options = {}) {
       // A call change or a closed tab stops the starting session; classify those
       // aborts (D58 `gone`). Only an explicit Stop or cancel stays unclassified.
       // callChanged() is the only place a live tab's generation changes.
-      if (session.callChanged) throw refused("That call is no longer active.", "gone");
+      if (session.callChanged && pageState(session.tabId) !== "closed") throw refused("That call is no longer active.", "gone");
       if (session.stopping || sessions.get(session.tabId) !== session) {
         if (pageState(session.tabId) === "closed") throw refused("That meeting is no longer available.", "gone");
         throw new Error("Recording could not start.");
@@ -588,6 +603,7 @@ async function start(mode, tabId = null, options = {}) {
       let streamId;
       if (mode === "tracks") {
         await chrome.tabs.sendMessage(tab.id, { type: "cassini-connect" }).catch(() => {});
+        checkStarting();
         const deadline = Date.now() + 500;
         while (!session.stopping && ![...frames].some(frame => frame.tabId === tab.id && relayReady(frame)) && Date.now() < deadline) {
           await new Promise(resolve => setTimeout(resolve, 50));
@@ -672,7 +688,7 @@ async function start(mode, tabId = null, options = {}) {
 // gets its own generation; a subframe's gets the generation of the main frame it
 // was first discovered under, never a later one's, so a departing subframe's late
 // span cannot name the next document.
-const spanDocument = frame => documentFor(frame.tabId);
+const spanDocument = frame => frame.topDocumentId;
 function stampDocument(packet, documentGeneration) {
   if (packet?.type !== "track") return packet;
   const { documentGeneration: _ignored, ...track } = packet;
@@ -725,7 +741,10 @@ chrome.runtime.onConnect.addListener(port => {
   if (port.name !== "cassini-frame" || port.sender?.id !== chrome.runtime.id || !port.sender.tab) return;
   const frame = { port, tabId: port.sender.tab.id, frameId: port.sender.frameId ?? 0, browserDocumentId:typeof port.sender.documentId === "string" ? port.sender.documentId : null, browserUrl:port.sender.url, sourceCount: 0, heard: false, checking:true, relayAlive:false, hookReady:false };
   if (pageState(frame.tabId) === "closed") return;
-  if (frame.frameId === 0) setPageState(frame.tabId, "present");
+  if (frame.frameId === 0) {
+    documents.set(frame.tabId,{id:frame.browserDocumentId,url:frame.browserUrl});
+    setPageState(frame.tabId, "present");
+  }
   for (const prior of frames) if (prior.tabId === frame.tabId && prior.frameId === frame.frameId) prior.obsolete = true;
   frames.add(frame);
   if (!identitiesHydrated && frame.frameId === 0) void recovery.then(() => {
@@ -765,7 +784,7 @@ chrome.runtime.onConnect.addListener(port => {
     if (message.type === "pageState") {
       if (!frame.obsolete && frame.frameId === 0 && ["present", "navigating"].includes(message.state)) {
         setPageState(frame.tabId, message.state);
-        if (message.state === "navigating") { frame.sourceCount = 0; frame.heard = false; }
+
       }
       return;
     }
@@ -881,9 +900,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       if (fresh) await connectTabOnDemand(message.tabId);
       const result={...(scoped ? popupTabStatus(message.tabId) : status()),browserHealth:browserHealth(), transitions:history};
       if (scoped) {
-        const tab = await chrome.tabs.get(message.tabId);
-        const site = lookup(tab.url), frame = mainFrame(message.tabId), callId = activeCalls.get(message.tabId);
-        result.site = siteKey(tab.url);
+        const tab = listed.get(message.tabId) || mainFrame(message.tabId)?.port.sender.tab ||
+          (fresh ? await chrome.tabs.get(message.tabId).catch(() => null) : null);
+        const site = lookup(tab?.url), frame = mainFrame(message.tabId), callId = activeCalls.get(message.tabId);
+        result.site = siteKey(tab?.url);
         result.siteEnabled = !!site;
         result.builtin = !!site?.id;
         result.tabEvidence = {tabId:message.tabId, transport:{page:frame && relayReady(frame) ? "ready" : "unavailable"},
@@ -940,19 +960,26 @@ chrome.tabs.onRemoved.addListener(id => {
   notifyControl();
 });
 chrome.webNavigation.onCommitted.addListener(details => {
-  if (details.frameId !== 0) return;
+  if (details.frameId !== 0) {
+    if (["about:blank","about:srcdoc"].includes(details.url)) void connectTabOnDemand(details.tabId);
+    return;
+  }
   const prior = documents.get(details.tabId);
   if (prior?.id === details.documentId) return;
   if (activeCalls.has(details.tabId)) updateCall(details.tabId, undefined,
     callAddress(prior?.url ?? listed.get(details.tabId)?.url) === callAddress(details.url) ? "reloaded" : "navigated");
   documents.set(details.tabId, {id:details.documentId, url:details.url});
+  if (sessions.has(details.tabId)) setPageState(details.tabId, "navigating");
   for (const frame of frames) if (frame.tabId === details.tabId && frame.browserDocumentId !== details.documentId) frame.obsolete = true;
   notifyControl();
 });
+chrome.webNavigation.onHistoryStateUpdated?.addListener(details => {
+  const prior = documents.get(details.tabId);
+  if (details.frameId === 0 && prior?.id === details.documentId) prior.url = details.url;
+});
 chrome.tabs.onUpdated.addListener((id, change, tab) => {
   if (change.url || change.title !== undefined || change.status === "complete") {
-    rememberTab(tab);
-    if (documents.has(id) && change.url) documents.get(id).url = change.url;
+    if (tab) rememberTab(tab);
     notifyControl();
   }
   if (change.audible === true) void connectTabOnDemand(id);
@@ -981,9 +1008,10 @@ async function meetings({callsV2 = false} = {}) {
   for (const tabId of ids) {
     const current = [...frames].filter(frame => !frame.obsolete && frame.tabId === tabId);
     const tab = listed.get(tabId) || current[0]?.port.sender.tab || sessions.get(tabId)?.lastTab;
-    if (!tab?.url || pageState(tabId) === "closed") continue;
+    if (!tab?.url || pageState(tabId) === "closed" && !sessions.has(tabId)) continue;
     const site = lookup(tab.url) || lookup(current[0]?.browserUrl);
     const sourceCount = Math.min(4096, current.reduce((sum, frame) => sum + frame.sourceCount, 0));
+    if (!callsV2 && !sourceCount && !sessions.has(tabId)) continue;
     const callId = activeCalls.get(tabId);
     const hook = mainFrame(tabId)?.hookReady ? "ready" : unavailable.has(tabId) ? "unavailable" : "pending";
     rows.push({tabId,title:[...(tab.title || "Meeting")].slice(0,200).join(""),url:tab.url.slice(0,2048),sourceCount,
@@ -1015,7 +1043,7 @@ async function controlCommandBody(command, intent = {}) {
   if (command.action === "start") {
     if (startBusy(command)) throw refused("A recording is already running. Stop it before starting another.", "busy");
 
-    if (![...frames].some(frame => frame.tabId === command.tabId && relayReady(frame) ))
+    if (![...frames].some(frame => frame.tabId === command.tabId && relayReady(frame) && (appControl.callsV2 || frame.sourceCount > 0)))
       throw refused("No audio is available from that meeting yet.", "noSources");
     await start("tracks", command.tabId, { independent: command.independent === true,
       captureLocal: command.captureLocal, microphone: command.microphone, keepOnNavigation: command.keepOnNavigation, expectedCallGeneration: command.callGeneration, resumeCapture: command.resumeCapture, requestId: command.requestId, resumeIntent: intent });

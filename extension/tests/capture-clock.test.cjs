@@ -322,7 +322,7 @@ async function device(run, { stamps = true, outputLatency = 0, retries = [] } = 
     // The byte-exact test above covers the production encoder. These long clock
     // simulations discard PCM after counting frames; use its byte-equivalent
     // native encoder to avoid converting hours of silence through JS strings.
-    const clockSource = source + '\nbase64 = buffer => Buffer.from(buffer).toString("base64");\n';
+    const clockSource = source;
     const { capture } = await import(`data:text/javascript;base64,${Buffer.from(clockSource).toString('base64')}`);
     let shared;
     const rig = {

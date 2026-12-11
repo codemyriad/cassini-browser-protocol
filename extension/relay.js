@@ -111,7 +111,7 @@
     pending.clear(); pendingStart = null; token = null; port = null;
     hookReady = false; handshakeComplete = false; draining = false; instanceId = null;
     if (!valid()) retire();
-    else if (sourceCount > 0 && !hidden) connect();
+    else if (heard && !hidden) connect();
   }
   function connect() {
     if (port || retired) return;
@@ -135,12 +135,13 @@
     else { waiters.add(respond); return true; }
   }
   chrome.runtime.onMessage.addListener(runtimeMessage);
+  bind();
   connect();
   listen("pagehide", event => {
     if(event?.isTrusted!==true)return;
     hidden = true; sourceCount = 0; heard = false;
     send({ type: "pageState", state: "navigating" });
-    send({ type: "discovery", sourceCount, heard });
+
   });
   listen("pageshow", event => {
     if(event?.isTrusted!==true)return;
@@ -183,7 +184,7 @@
       if (hidden) return;
       const count = event.data.sourceCount;
       if (Number.isInteger(count) && count >= 0 && count <= 64) {
-        if (count > 0 && !port && !retired) connect();
+        if (!port && !retired) connect();
         sourceCount = count;
         const callId = event.data.callId;
         if (callId !== null && (typeof callId !== "string" || !callId || utf8ByteLength(callId) > 200)) return;

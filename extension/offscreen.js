@@ -1,3 +1,4 @@
+import { capture } from "./capture.js";
 function base64(buffer) {
   const bytes = new Uint8Array(buffer);
   let text = "";
@@ -9,7 +10,6 @@ function base64(buffer) {
   return btoa(text);
 }
 
-import { capture } from "./capture.js";
 let recording, stream, lastWarning;
 let operations = Promise.resolve();
 const fail = message => { void chrome.runtime.sendMessage({ target: "background", type: "error", message }); };

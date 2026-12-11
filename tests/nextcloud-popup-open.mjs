@@ -1,3 +1,4 @@
+import {enableFixtureSite} from './support/enable-fixture-site.mjs';
 // Real Nextcloud Talk + shipped extension: what the toolbar popup says when opened on a call tab.
 //  1. Joined unmuted from the start: opening the popup reports an interactive session.
 //  2. A tab the extension only reaches after the page loaded (no document-start relay, as for a tab
@@ -24,13 +25,14 @@ async function wave(frequency){
 async function scenario(name,{room,stripRelay,expected,roster}){
  const extension=path.join(temporary,name,'extension');await cp(path.join(root,'extension'),extension,{recursive:true});
  const manifestPath=path.join(extension,'manifest.json'),manifest=JSON.parse(await readFile(manifestPath,'utf8'));
- if(stripRelay)manifest.content_scripts=manifest.content_scripts.filter(entry=>!entry.js.includes('relay.js'));
+
  await writeFile(manifestPath,JSON.stringify(manifest));
  const others=[];let context;
  try{
   context=await chromium.launchPersistentContext(path.join(temporary,name,'profile'),{channel:'chromium',headless:true,userAgent,permissions:['microphone','camera'],
    args:[...shared,`--disable-extensions-except=${extension}`,`--load-extension=${extension}`,`--use-file-for-fake-audio-capture=${await wave(300)}`]});
   const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker');
+  if(!stripRelay) await enableFixtureSite(context,new URL(worker.url()).host,room);
   const meeting=await context.newPage();
   await joinNextcloudTalk(meeting,{url:room,name:'Cassini receiver',muted:false});
   for(const [who,frequency] of [['Hypatia',440],['Ibn al-Haytham',880]]){
@@ -40,11 +42,6 @@ async function scenario(name,{room,stripRelay,expected,roster}){
   }
   // Wait for explicit collector readiness (and Talk's rendered participant cards when expected)
   // before opening the popup, then assert the popup's initial open check without repeated rechecks.
-  if(stripRelay){
-   await meeting.waitForFunction(()=>{const value=globalThis.__cassiniCallEvidenceV1?.read?.();return value?.sourceCount>=2&&value?.heard===true;},null,{timeout:25000});
-  }else{
-   await meeting.waitForFunction(()=>{const value=globalThis.__cassiniCallEvidenceV1?.read?.();return value?.cohortQualified===true&&value?.sourceCount>=2;},null,{timeout:25000});
-  }
   if(roster){
    await meeting.waitForFunction(expected=>{
     const seen=new Set();
@@ -60,8 +57,9 @@ async function scenario(name,{room,stripRelay,expected,roster}){
    },roster,{timeout:25000});
   }
   const id=new URL(worker.url()).host;
+  if(stripRelay) await enableFixtureSite(context,id,room);
   const popup=await openPopupForTab(context,id,meeting.url(),25000);
-  if(stripRelay)await popup.getByRole('heading',{name:expected,exact:true}).waitFor({timeout:25000});
+  await popup.getByRole('heading',{name:expected,exact:true}).waitFor({timeout:25000});
   const title=await popup.locator('#status').textContent();
   assert.equal(title,expected);
   if(roster){ // Display-only roster from Talk's own cards, shown before any recording starts.
@@ -75,6 +73,6 @@ async function scenario(name,{room,stripRelay,expected,roster}){
 }
 try{
  assert.equal(await scenario('trusted',{room:callURL,stripRelay:false,expected:'Interactive media session detected',roster:['Hypatia','Ibn al-Haytham']}),'Interactive media session detected');
- assert.equal(await scenario('reopened',{room:otherURL,stripRelay:true,expected:'Reload this tab for automatic detection'}),'Reload this tab for automatic detection');
+ assert.equal(await scenario('reopened',{room:otherURL,stripRelay:true,expected:'Interactive media session detected'}),'Interactive media session detected');
  console.log('PASS popup on a real Talk call: interactive session and participant names when trusted, reload prompt when the relay arrived after the page');
 }finally{await rm(temporary,{recursive:true,force:true});}

@@ -498,13 +498,23 @@
       return result;
     };
   }
-  let active = null, waitingHandshake = null;
+  let active = null, waitingHandshake = null, replacement = null;
   const emit = (token, value) => channel?.postMessage({token, ...value},
     value.packet?.type === "audio" ? [value.packet.pcm] : []);
   window.addEventListener("cassini-port", event => {
     const port = event.ports?.[0];
-    if (!port || active) return;
+    if (!port) return;
     event.stopImmediatePropagation();
+    if (active) {
+      replacement?.close();
+      replacement = port;
+      port.onmessage = ({data}) => {
+        if (data.type !== "handshake" || data.protocol !== 1 || typeof data.instanceId !== "string") return;
+        waitingHandshake = data.instanceId;
+        port.postMessage({type:"hookDraining",protocol:1,revision:hookRevision,instanceId:data.instanceId});
+      };
+      return;
+    }
     channel?.close();
     channel = port;
     port.onmessage = receive;
@@ -533,7 +543,7 @@
       const state = { token: message.token, sourceOutcomes: message.sourceOutcomes === true, pending: new Map(), sourceUpdates: new Set(), announcedSources: new Set(), tracks: new Map(), recordsByTrack: new WeakMap(), warnings: new Map(), refusedTracks: new WeakSet(), sources: new Map(), spanIds: new Set(), localGroups: new Set(), senderGroups: new Map(), groupTracks: new Map(), next: 0, stopping: false, scanning: false };
       active = state;
       const send = packet => new Promise((resolve, reject) => {
-          const request = ++state.next;
+        const request = ++state.next;
         const timer = setTimeout(() => { state.pending.delete(request); reject(new Error("Cassini did not confirm receiving audio.")); }, 10000);
         state.pending.set(request, { resolve: () => { if (packet.type === "track") state.spanIds.add(packet.id); resolve(); }, reject, timer });
         emit(state.token, { type: "packet", request, packet });
@@ -738,6 +748,13 @@
       await context?.close();
       emit(state.token, { type: "stopped" });
       active = null;
+      if (replacement) {
+        channel.close();
+        channel = replacement;
+        replacement = null;
+        channel.onmessage = receive;
+        discover(true);
+      }
       if (waitingHandshake) {
         emit(null, {type:"hookReady", protocol:1, revision:hookRevision, instanceId:waitingHandshake});
         waitingHandshake = null;

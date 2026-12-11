@@ -110,7 +110,7 @@ async function runCase(testCase) {
       const count = snapshot.meetings[0].sourceCount;
       for (const sourceCount of [-1, 65, '2', NaN]) app.pages[0].onMessage.emit({ type: 'discovery', sourceCount });
       assert.equal((await app.api.meetings()).meetings[0].sourceCount, count);
-      app.chrome.tabs.onUpdated.emit(2, { status: 'loading' }); assert.equal((await app.api.meetings()).meetings.length, 0);
+      app.chrome.webNavigation.onCommitted.emit({tabId:2,frameId:0,documentId:'next',url:'https://meet.example/new'}); assert.equal((await app.api.meetings()).meetings.length, 0);
       app.pages[0].onMessage.emit({ type: 'discovery', sourceCount: 2 }); app.pages[0].onDisconnect.emit();
       assert.equal((await app.api.meetings()).meetings.length, 0);
     }
