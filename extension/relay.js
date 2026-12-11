@@ -134,6 +134,13 @@
     else { waiters.add(respond); return true; }
   }
   chrome.runtime.onMessage.addListener(runtimeMessage);
+  // Chromium can start the isolated world before MAIN. Offer a fresh port
+  // when the hook installs, including a handshake already requested by the worker.
+  listen("cassini-hook-installed", () => {
+    if (hookReady || token || drainingToken || retired) return;
+    bind();
+    if (instanceId) control({type:"handshake", protocol, instanceId});
+  });
   bind();
   connect();
   listen("pagehide", event => {

@@ -30,6 +30,13 @@ test('relay handshake belongs to the current worker instance; stale and incompat
   assert.equal(responses[0].instanceId,'new-instance');
   assert.equal(port.sent.filter(m=>m.type==='relayReady').length,1);
 });
+test('a MAIN hook installed after the isolated relay receives the pending worker handshake',()=>{
+  const f=relay();
+  f.ports[0].onMessage.emit({type:'relayHello',protocol:1,instanceId:'current'});
+  const before=f.controls.length;
+  for (const installed of f.handlers.get('cassini-hook-installed')) installed();
+  assert.ok(f.controls.slice(before).some(message=>message.type==='handshake' && message.instanceId==='current'));
+});
 test('a hook from before the screen-share exclusion or WebAudio lineage (revision 1 or 2) is reload-required at once, never ready',()=>{
   const f=relay(),port=f.ports[0],responses=[];
   port.onMessage.emit({type:'relayHello',protocol:1,instanceId:'current'});
@@ -59,7 +66,7 @@ test('an old hook times out explicitly and later probes receive reload-required 
 test('reinjection is idempotent, and an invalidated idle relay removes its listeners instead of swallowing the failure',()=>{
   const f=relay();f.inject();
   assert.equal(f.ports.length,1);
-  assert.equal([...f.handlers.values()].reduce((n,set)=>n+set.size,0),2);
+  for (const name of ['pagehide','pageshow','cassini-hook-installed']) assert.equal(f.handlers.get(name).size,1);
   f.invalidate();
   assert.doesNotThrow(()=>f.page({type:'discovery',sourceCount:1,callId:'call'}));
   assert.equal([...f.handlers.values()].reduce((n,set)=>n+set.size,0),0);

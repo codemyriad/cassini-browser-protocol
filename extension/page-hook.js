@@ -802,4 +802,5 @@
     if (value !== entry.original?.value) entry.installed = value;
   }
   globalThis.__cassiniPageHook = {protocol:1, revision:hookRevision};
+  window.dispatchEvent(new Event("cassini-hook-installed"));
 });
