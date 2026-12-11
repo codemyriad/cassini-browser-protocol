@@ -10,8 +10,13 @@ LAUNCHER ending in `.py` runs under this Python. Every case runs in its own 0700
 CASSINI_CONTROL_SOCKET and CASSINI_LIFECYCLE_DIR pointing inside it, so the user's running app,
 socket, budget and Library are never used or touched. `--seconds` caps each case's duration
 for self-tests; conformance runs use the literal durations.
+
+A case passes only if it ends with an explicit quit that exits 0 within its bound and leaves no
+service answering; quit failures are never swallowed. Only a case that has already failed gets
+best-effort termination (another quit, then killing the pids its probes saw).
 """
 import argparse
+import importlib.util
 import itertools
 import json
 import os
@@ -28,6 +33,17 @@ SCHEMA = json.loads((ROOT / 'schemas/control-lifecycle.schema.json').read_text()
 VECTORS = json.loads(Path(__file__).with_name('lifecycle-vectors.json').read_text())
 CLIENT_BOUND = 10.0   # failure-only bound on one launcher command
 BUDGET_SUFFIX = '.start-budget.json'   # the record next to the endpoint (SPEC-CONTROL.md)
+
+
+def _reference_budget():
+    """main's service-start budget (service_budget.py), the rules a persisted record is read by."""
+    spec = importlib.util.spec_from_file_location('lifecycle_service_budget', Path(__file__).with_name('service_budget.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+SERVICE_BUDGET = _reference_budget()
 
 
 def validator(name):
@@ -95,16 +111,43 @@ class Case:
         """Explicit user quit; the command returns once the service has ended itself."""
         self.launch(identity, 'quit')
 
-    def charged(self):
-        """The persistent start budget's charges: the endpoint-derived record's admissions and
-        pending start, or None while no start has written it. Read, never written."""
+    def shutdown(self, identity):
+        """An explicit quit that must work: it exits 0 within its bound (launch asserts both)
+        and afterwards no service answers. Failures propagate; nothing is killed here."""
         try:
-            record = json.loads((Path(self.base['CASSINI_CONTROL_SOCKET'] + BUDGET_SUFFIX)).read_bytes())
+            self.quit(identity)
+        except subprocess.TimeoutExpired:
+            raise AssertionError(f'{identity}\'s quit did not return within {CLIENT_BOUND:g} s') from None
+        except AssertionError as error:
+            raise AssertionError(f'{identity}\'s {error}') from None
+        assert self.probe() is None, f'a service answered after {identity}\'s quit returned'
+
+    def record(self):
+        """The endpoint-derived start budget record, or None while no start has written it. Read, never written."""
+        try:
+            return json.loads((Path(self.base['CASSINI_CONTROL_SOCKET'] + BUDGET_SUFFIX)).read_bytes())
         except FileNotFoundError:
+            return None
+
+    def charged(self):
+        """The persistent start budget's charges: the record's admissions and pending start, or None."""
+        record = self.record()
+        if record is None:
             return None
         assert isinstance(record, dict) and 'admissionsMs' in record and 'pending' in record, \
             'the start budget record has no admissionsMs or pending'
         return record['admissionsMs'], record['pending']
+
+    def refuses(self, admissions):
+        """A `held` outcome is backed by the persisted budget: a valid endpoint-derived record
+        holding exactly the admitted starts, which still refuses a start now."""
+        record = self.record()
+        assert record is not None, 'a start was held but no start budget record exists at the endpoint-derived path'
+        assert SERVICE_BUDGET.valid(record), 'the start budget record is not a valid service-start budget'
+        assert len(record['admissionsMs']) == admissions, \
+            f'the start budget record holds {len(record["admissionsMs"])} admissions, the start log {admissions}'
+        admitted, _, wait = SERVICE_BUDGET.decide(record, int(time.time() * 1000))
+        assert not admitted and wait > 0, 'a start was held but the persisted start budget would admit one'
 
     def admissions(self):
         return [record for record in self.starts() if record['type'] == 'admitted']
@@ -119,7 +162,8 @@ class Case:
             START.validate(record)
         return records
 
-    def cleanup(self):
+    def terminate(self):
+        """Best-effort termination, only after a case has already failed."""
         try:
             self.quit(self.case['identities'][0])
         except (AssertionError, OSError, subprocess.TimeoutExpired):
@@ -134,8 +178,7 @@ def convergence(run, case, seconds):
     pairs = rotation(case['identities'])
     for turn, owner in enumerate(case['identities']):
         if turn:
-            run.quit(owner)
-            assert run.probe() is None, 'the service answered after an explicit quit returned'
+            run.shutdown(owner)
         first = run.client(owner, 'watcher')
         assert first['outcome'] == 'connected', f'first client: {first["outcome"]}'
         incumbent = run.probe()
@@ -200,16 +243,34 @@ def mismatch(run, case, seconds):
 
 
 def budget(run, case, seconds):
-    deadline, pairs, outcomes = time.monotonic() + seconds, rotation(case['identities']), set()
+    """Admitted starts that crash exhaust the budget first; only then are starts refused.
+
+    Each `unavailable` client must add exactly one `admitted` line (its start was admitted and
+    crashed), and none may follow a refusal. Each `held` client must add none, come only after
+    exactly `maxAdmissions` admitted crashes, and be backed by the persisted record."""
+    deadline, pairs = time.monotonic() + seconds, rotation(case['identities'])
+    crashes = held = 0
     for count in itertools.count():
         if count >= len(pairs) and time.monotonic() >= deadline:
             break
         kind, identity = pairs[count % len(pairs)]
+        before = len(run.admissions())
         result = run.client(identity, kind, CASSINI_LIFECYCLE_FAIL_AT_START='1')
-        assert result['outcome'] in ('held', 'unavailable'), f'a failing service reported {result["outcome"]}'
-        outcomes.add(result['outcome'])
-        assert len(run.admissions()) <= case['maxAdmissions'], f'more than {case["maxAdmissions"]} admitted starts of a failing service'
-    assert 'held' in outcomes, 'the start budget never refused a start'
+        added = len(run.admissions()) - before
+        if result['outcome'] == 'unavailable':
+            assert not held, f'{kind} client: a start was admitted after the start budget refused one'
+            assert crashes < case['maxAdmissions'], f'more than {case["maxAdmissions"]} admitted starts of a failing service'
+            assert added == 1, f'{kind} client: unavailable after {added} admitted starts, not one admitted crash'
+            crashes += 1
+        else:
+            assert result['outcome'] == 'held', f'{kind} client: a failing service reported {result["outcome"]}'
+            assert added == 0, f'{kind} client: a start the budget refused logged an admission'
+            assert crashes == case['maxAdmissions'], \
+                f'{kind} client: held after {crashes} admitted crashes, before the budget\'s {case["maxAdmissions"]}'
+            assert result.get('holdMs', 0) > 0, f'{kind} client: held without a positive holdMs'
+            run.refuses(crashes)
+            held += 1
+    assert held, 'the start budget never refused a start'
 
 
 CHECKS = dict(convergence=convergence, incumbent=incumbent, mismatch=mismatch, budget=budget)
@@ -224,8 +285,10 @@ def run(launcher, case, seconds=None, env=None):
             state.base.update(env or {})
             try:
                 CHECKS[case['kind']](state, case, min(case['seconds'], seconds or case['seconds']))
-            finally:
-                state.cleanup()
+                state.shutdown(case['identities'][0])   # a passing case ends with a quit that works
+            except BaseException:
+                state.terminate()
+                raise
         print('PASS', case['name'])
         return True
     except Exception as error:   # one failing case must not hide the others

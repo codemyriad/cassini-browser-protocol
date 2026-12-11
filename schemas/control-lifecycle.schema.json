@@ -22,13 +22,15 @@
       }
     },
     "clientResult": {
-      "description": "The single stdout line of `LAUNCHER client KIND`. connected: a compatible service answered (started by the client if none was running). incompatible: the running service speaks another protocol; the client shows status and leaves it running. held: the service-start budget refused the start (temporary unavailability); `holdMs` is how long until a start can be admitted. unavailable: a start was attempted and the service did not come up.",
+      "description": "The single stdout line of `LAUNCHER client KIND`. connected: a compatible service answered (started by the client if none was running). incompatible: the running service speaks another protocol; the client shows status and leaves it running. held: the service-start budget refused the start (temporary unavailability); `holdMs` (required with `held`) is how long until a start can be admitted. unavailable: a start was attempted and the service did not come up.",
       "type": "object", "additionalProperties": false, "required": ["outcome"],
       "properties": {
         "outcome": {"enum": ["connected", "incompatible", "held", "unavailable"]},
         "protocol": {"type": "integer", "minimum": 1},
         "holdMs": {"type": "integer", "minimum": 0}
-      }
+      },
+      "if": {"properties": {"outcome": {"const": "held"}}},
+      "then": {"required": ["holdMs"]}
     },
     "start": {
       "description": "A line `LAUNCHER service` appends to CASSINI_LIFECYCLE_DIR/starts.ndjson. `start`: its first action, before the single-instance election and before any startup failure. `admitted`: after winning the election and being admitted by the service-start budget, before initialization; a lost election or a refused start writes none.",

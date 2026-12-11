@@ -29,6 +29,14 @@ def quiet(*arguments, **options):
         return runner.run(*arguments, **options)
 
 
+def failure(*arguments, **options):
+    """The runner's FAIL line for a case, or None if it passed."""
+    errors = io.StringIO()
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+        passed = runner.run(*arguments, **options)
+    return None if passed else errors.getvalue()
+
+
 class LifecycleVectorTests(unittest.TestCase):
     def test_schema_and_literals(self):
         Draft202012Validator.check_schema(runner.SCHEMA)
@@ -77,13 +85,49 @@ class LifecycleRunnerTests(unittest.TestCase):
         # retire-audio-host: only the audio native host churns, so it must be exercised on its own.
         # slow-takeover: the challenger acts after any fixed window, so its election result must be awaited.
         # charge-before-election: the loser logs no admission, so the persistent record must be compared.
+        # always-held: no start ever crashes, so admitted crashes must come before any refusal.
+        # early-hold: refused before the budget is exhausted. budget-elsewhere: `held` with no
+        # endpoint-derived record behind it.
         for mutant, name in [('retire', 'convergence'), ('retire-watcher', 'convergence'),
                              ('retire-from-a', 'convergence'), ('retire-audio-host', 'convergence'),
                              ('retire-audio-host', 'incumbent-wins'), ('takeover', 'incumbent-wins'),
                              ('slow-takeover', 'incumbent-wins'), ('charge-before-election', 'incumbent-wins'),
-                             ('replace-on-mismatch', 'protocol-mismatch'), ('no-budget', 'budget')]:
+                             ('replace-on-mismatch', 'protocol-mismatch'), ('no-budget', 'budget'),
+                             ('always-held', 'budget'), ('early-hold', 'budget'), ('budget-elsewhere', 'budget')]:
             with self.subTest(mutant=mutant):
                 self.assertFalse(quiet(FIXTURE, CASES[name], SHORT, env={'CASSINI_LIFECYCLE_FIXTURE_MUTANT': mutant}))
+
+    def test_budget_mutants_fail_for_their_reason(self):
+        for mutant, reason in [('always-held', 'held after 0 admitted crashes'),
+                               ('early-hold', 'held after 1 admitted crashes'),
+                               ('budget-elsewhere', 'no start budget record exists at the endpoint-derived path'),
+                               ('no-budget', 'more than 3 admitted starts')]:
+            with self.subTest(mutant=mutant):
+                message = failure(FIXTURE, CASES['budget'], SHORT, env={'CASSINI_LIFECYCLE_FIXTURE_MUTANT': mutant})
+                self.assertIsNotNone(message)
+                self.assertIn(reason, message)
+
+    def test_every_case_requires_a_working_quit(self):
+        # A passing case ends with installation-a's quit, which must exit 0 and leave nothing
+        # answering; convergence also needs installation-b's quit between its rounds (where a
+        # quit that stops nothing is caught first).
+        for mutant, reason in [('quit-fails-from-a', "installation-a's quit exited 7"),
+                               ('quit-leaves-service', 'a service answered after installation-')]:
+            for case in CASES.values():
+                if mutant == 'quit-leaves-service' and case['kind'] == 'budget':
+                    continue   # every service there crashes, so a quit has nothing left to stop
+                with self.subTest(mutant=mutant, case=case['name']):
+                    message = failure(FIXTURE, case, SHORT, env={'CASSINI_LIFECYCLE_FIXTURE_MUTANT': mutant})
+                    self.assertIsNotNone(message)
+                    self.assertIn(reason, message)
+
+    def test_a_hanging_quit_fails(self):
+        with unittest.mock.patch.object(runner, 'CLIENT_BOUND', 3.0):
+            for name in ('protocol-mismatch', 'budget'):
+                with self.subTest(case=name):
+                    message = failure(FIXTURE, CASES[name], SHORT, env={'CASSINI_LIFECYCLE_FIXTURE_MUTANT': 'quit-hangs'})
+                    self.assertIsNotNone(message)
+                    self.assertIn("installation-a's quit did not return within 3 s", message)
 
     def test_audio_host_mutant_needs_its_own_kind(self):
         # With a single native-host kind standing in for both hosts, a launcher that only

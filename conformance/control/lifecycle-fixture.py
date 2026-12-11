@@ -19,8 +19,12 @@ see fail: `retire` (a client replaces a service of another installation), `retir
 second service unlinks and rebinds the endpoint), `slow-takeover` (it does so after a delay,
 before any election), `replace-on-mismatch` (a client replaces a service of another protocol)
 `retire-audio-host` (only the native audio host does), `charge-before-election` (a service
-charges the start budget before its election, so a losing start consumes it too) or
-`no-budget` (a service ignores a refusal by the start budget).
+charges the start budget before its election, so a losing start consumes it too),
+`no-budget` (a service ignores a refusal by the start budget), `always-held` (a client of a
+crashing service reports `held` without starting one), `early-hold` (a service is refused once
+the record holds any admission), `budget-elsewhere` (the budget record is not at the
+endpoint-derived path), `quit-fails-from-a` (installation-a's quit exits 7 and stops nothing),
+`quit-hangs` (quit never returns) or `quit-leaves-service` (quit exits 0 and stops nothing).
 """
 import fcntl
 import json
@@ -78,6 +82,8 @@ def service():
     log('start')
     lock = open(DIRECTORY / 'service.lock', 'a')
     record = service_budget.path_for(ENDPOINT)
+    if MUTANT == 'budget-elsewhere':
+        record = DIRECTORY / 'budget.json'   # wrong: not the endpoint-derived record
     began = now_ms()
     if MUTANT == 'charge-before-election':
         early = service_budget.admit(record, began)   # wrong: a start that loses below has consumed the budget
@@ -88,6 +94,9 @@ def service():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             sys.exit(0)   # the service already running wins
+    if MUTANT == 'early-hold' and (service_budget.load(record) or {}).get('admissionsMs'):
+        tell(json.dumps(dict(outcome='held', holdMs=service_budget.HOLD_BASE_MS)))   # wrong: budget not exhausted
+        return
     admitted, wait = early if MUTANT == 'charge-before-election' else service_budget.admit(record, began)
     if not admitted and MUTANT != 'no-budget':
         tell(json.dumps(dict(outcome='held', holdMs=wait)))
@@ -191,6 +200,9 @@ def retires(kind, status):
 
 
 def client(kind):
+    if MUTANT == 'always-held' and os.environ.get('CASSINI_LIFECYCLE_FAIL_AT_START') == '1':
+        print(json.dumps(dict(outcome='held', holdMs=service_budget.HOLD_BASE_MS)), flush=True)
+        return   # wrong: never starts a service, never consults the budget
     status = request(dict(type='service-status'))
     result = None
     if status is None:
@@ -226,6 +238,11 @@ if __name__ == '__main__':
     elif command == 'status':
         status()
     elif command == 'quit':
-        quit()
+        if MUTANT == 'quit-fails-from-a' and IDENTITY == 'installation-a':
+            sys.exit(7)   # wrong: fails and stops nothing
+        elif MUTANT == 'quit-hangs':
+            threading.Event().wait()   # wrong: never returns
+        elif MUTANT != 'quit-leaves-service':   # wrong for that mutant: reports success, stops nothing
+            quit()
     else:
         sys.exit('usage: lifecycle-fixture.py service | client KIND | status | quit')
