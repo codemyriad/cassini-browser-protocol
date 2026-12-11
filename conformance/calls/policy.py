@@ -5,9 +5,13 @@ milliseconds. Each step is one input:
 
 * `callStarted` / `callEnded`: the extension's pushed events ({tabId, callId[, reason]});
 * `meetings`: a replacement snapshot, [{tabId, callId|null}] (initial, reconnect, update);
+  it reconciles: a recording bound to a call whose row is missing, names no call or
+  names another call has lost that call's end event (events are not replayed after a
+  reconnect), so it stops, unless it is in a reload hold;
 * `disconnected`: the control link dropped (never stops anything);
 * `userRecord` (tabId), `userStop` / `userDiscard` (tabId or "pipewire");
 * `remoteSpeech` (tabId or "pipewire"): the recording's others audio carried speech;
+* `localSpeech` (tabId or "pipewire"): the recording's microphone track carried speech;
 * `pipewire` ({mic, output}): whether the browser holds a microphone capture stream and
   an output stream (GNOME only; ignored on mac);
 * `tick`: time only.
@@ -21,7 +25,15 @@ Mute and silence are not inputs: nothing but these signals and the user ends a r
 The Linux fallback records the browser's PipeWire output plus the microphone when no
 recording runs and the browser has held a microphone and an output stream for
 FALLBACK_START_MS; it ends when it has held neither for FALLBACK_END_MS. A hooked call
-supersedes a fallback recording that has carried no remote speech yet.
+supersedes only a fallback that would be a false start: younger than FALSE_START_MS and
+with no speech on either track. Any other fallback keeps the call, and the hooked call
+is not recorded twice.
+
+User Stop or Discard holds across routes until the browser has released both its
+microphone and output stream: a Stop on either route blocks the fallback, and a Stop of
+the fallback (which cannot tell which call it heard) also suppresses every call the hook
+announces meanwhile. A Stop of a browser recording suppresses its own callId for good,
+so a new call in the same tab may still start.
 
 An automatic recording ended by a signal (not by the user) within FALSE_START_MS of its
 start without remote speech is a false start: the app discards it.
@@ -39,7 +51,7 @@ def run(case):
     recordings, suppressed, actions = {}, set(), []
     mic = output = False
     armed = quiet = None
-    fallback_blocked = False
+    fallback_blocked = calls_blocked = False
 
     def act(now, action, key, **fields):
         value = {'atMs': now, 'action': action, 'route': PIPEWIRE if key == PIPEWIRE else 'browser'}
@@ -49,7 +61,8 @@ def run(case):
         actions.append(value)
 
     def start(now, key, call_id, automatic):
-        recordings[key] = {'callId': call_id, 'since': now, 'automatic': automatic, 'speech': False, 'hold': None}
+        recordings[key] = {'callId': call_id, 'since': now, 'automatic': automatic, 'speech': False,
+                           'localSpeech': False, 'hold': None}
         fields = {'callId': call_id} if key != PIPEWIRE else {}
         act(now, 'start', key, automatic=automatic, **fields)
 
@@ -73,11 +86,13 @@ def run(case):
             return
         if rec:
             stop(now, tab, 'callEnded')
+        if calls_blocked:
+            suppressed.add((tab, call_id))
         if not auto or (tab, call_id) in suppressed:
             return
         fallback = recordings.get(PIPEWIRE)
         if fallback and fallback['automatic']:
-            if fallback['speech']:
+            if fallback['speech'] or fallback['localSpeech'] or now - fallback['since'] >= FALSE_START_MS:
                 suppressed.add((tab, call_id))
                 return
             stop(now, PIPEWIRE, 'superseded')
@@ -99,9 +114,9 @@ def run(case):
         return linux and auto and not recordings and mic and output and not fallback_blocked
 
     def settle(now):
-        nonlocal armed, quiet, fallback_blocked
+        nonlocal armed, quiet, fallback_blocked, calls_blocked
         if not (mic or output):
-            fallback_blocked = False
+            fallback_blocked = calls_blocked = False
         armed = (armed if armed is not None else now) if eligible() else None
         quiet = (quiet if quiet is not None else now) if PIPEWIRE in recordings and not (mic or output) else None
 
@@ -139,7 +154,7 @@ def run(case):
                 if tab not in rows:
                     if rec['hold'] is None:
                         stop(now, tab, 'pageGone')
-                elif rows[tab] is not None and rows[tab] != rec['callId'] and rec['callId'] is not None and rec['hold'] is None:
+                elif rows[tab] != rec['callId'] and rec['callId'] is not None and rec['hold'] is None:
                     stop(now, tab, 'callEnded')
             for tab, call_id in rows.items():
                 if call_id is not None:
@@ -152,8 +167,9 @@ def run(case):
             key = step.get('userStop', step.get('userDiscard'))
             if key in recordings:
                 rec = recordings[key]
+                fallback_blocked = True
                 if key == PIPEWIRE:
-                    fallback_blocked = True
+                    calls_blocked = True
                 elif rec['callId'] is not None:
                     suppressed.add((key, rec['callId']))
                 stop(now, key, 'user')
@@ -162,6 +178,9 @@ def run(case):
         elif 'remoteSpeech' in step:
             if step['remoteSpeech'] in recordings:
                 recordings[step['remoteSpeech']]['speech'] = True
+        elif 'localSpeech' in step:
+            if step['localSpeech'] in recordings:
+                recordings[step['localSpeech']]['localSpeech'] = True
         elif 'pipewire' in step:
             if linux:
                 mic, output = step['pipewire']['mic'], step['pipewire']['output']

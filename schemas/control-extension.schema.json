@@ -860,6 +860,12 @@
             "closed",
             "navigating"
           ]
+        },
+        "callId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "$comment": "calls-v2 Start only: the tab's current call (the meetings row's callId), absent when the tab has no call."
         }
       },
       "required": [
@@ -879,16 +885,58 @@
             }
           },
           "then": {
-            "required": [
-              "callGeneration",
-              "title",
-              "url"
-            ],
             "not": {
               "required": [
                 "captureId"
               ]
-            }
+            },
+            "oneOf": [
+              {
+                "$comment": "popup-record-v1 Start: bound to callGeneration and carrying the browser-owned title and url.",
+                "required": [
+                  "callGeneration",
+                  "title",
+                  "url"
+                ],
+                "not": {
+                  "required": [
+                    "callId"
+                  ]
+                }
+              },
+              {
+                "$comment": "calls-v2 Start: the app already has the tab's meetings row, so it carries only callId when the tab has a call.",
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "callGeneration"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "title"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "url"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "documentGeneration"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "pageState"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
           }
         },
         {
@@ -901,14 +949,23 @@
           },
           "then": {
             "not": {
-              "required": [
-                "callGeneration"
+              "anyOf": [
+                {
+                  "required": [
+                    "callGeneration"
+                  ]
+                },
+                {
+                  "required": [
+                    "callId"
+                  ]
+                }
               ]
             }
           }
         }
       ],
-      "$comment": "popup-record-v1: sent only after the app opted in on this connection, after the initial snapshot, when the user clicks Start/Stop in the browser popup for the browser-owned current tab."
+      "$comment": "popup-record-v1: sent only after the app opted in on this connection, after the initial snapshot, when the user clicks Start/Stop in the browser popup for the browser-owned current tab. calls-v2 (D-1441): sent on a connection that configured calls-v2 without that opt-in; Start then carries callId instead of callGeneration, title and url."
     },
     {
       "type": "object",

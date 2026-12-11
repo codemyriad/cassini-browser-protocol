@@ -2203,11 +2203,21 @@ transition at once, before the `meetings` snapshot that reflects it:
 
 `reason` is `peersClosed`, `navigated`, `reloaded` or `tabClosed`. Events are not
 replayed on reconnect: the fresh snapshot reconciles. Popup Record and Stop on a
-`calls-v2` connection need no `recordRequests` opt-in: the popup's ask is
-`{"type":"recordRequest","requestId",action,tabId}` (plus `callId` for a Start when
-the tab has a call) and is answered by the existing `recordRequestResult`; the app
-already has the tab's row for title and URL. Page discovery messages stay counts
-only; a page still cannot start, stop or name a recording.
+`calls-v2` connection need no `recordRequests` opt-in and are answered by the
+existing `recordRequestResult`. The app already has the tab's row for title and
+URL, so a `calls-v2` Start carries `callId` when the tab has a call and none of
+`callGeneration`, `title`, `url`, `documentGeneration` or `pageState`; Stop is
+unchanged (`captureId`, or none while the Start is pending) and never carries
+`callId`. The schema accepts either Start form, never a mix:
+
+```json
+{"type":"recordRequest","requestId":"popup-1731500000000-1","action":"start","tabId":2,"callId":"6f1c…"}
+{"type":"recordRequest","requestId":"popup-1731500000000-2","action":"start","tabId":5}
+{"type":"recordRequest","requestId":"popup-1731500000000-3","action":"stop","tabId":2,"captureId":"capture-1"}
+```
+
+Page discovery messages stay counts only; a page still cannot start, stop or name
+a recording.
 
 ### App policy (both apps)
 
@@ -2221,11 +2231,17 @@ against their production policy. With automatic recording on:
   `navigated` as `pageGone`, `tabClosed` as `tabClosed`. `reloaded` holds it
   `RELOAD_GRACE_MS = 30000` for the same tab's next call, which continues it in the
   same folder; expiry stops it as `pageGone`. An end for another `callId` is ignored.
-- Losing the control link stops nothing. After reconnect, a recording whose tab row
-  is missing stops as `pageGone`, one whose row names another call as `callEnded`.
+- Losing the control link stops nothing. Every `meetings` snapshot reconciles,
+  which matters after a reconnect because events are not replayed: a recording
+  bound to a call stops as `pageGone` when its tab row is missing, and as
+  `callEnded` when the row names another call or **no call** (the call ended while
+  the link was down). A recording in a reload hold keeps its hold, and a manual
+  recording that has not adopted a call is left alone. These stops follow the
+  false-start rule below like any other signal.
 - User Stop is `reason: "user"` and suppresses that call only; a new `callId` in the
-  same tab may start. Manual Record works on any listed tab with automatic recording
-  on or off; a manual recording adopts the tab's next call and ends on its signals.
+  same tab may start. Stop and Discard also hold across routes (see the Linux
+  fallback). Manual Record works on any listed tab with automatic recording on or
+  off; a manual recording adopts the tab's next call and ends on its signals.
 - No mute, silence, packet or energy timer exists. The D33/D52 navigation timers,
   the 120 s evidence-loss grace and the call-evidence policy do not apply.
 
@@ -2245,11 +2261,22 @@ existing two-track system recording (Me / The others). With automatic recording 
 and nothing recording, it starts once the browser has held both a microphone and an
 output stream for `FALLBACK_START_MS = 2000`, and ends (`callEnded`) once it has held
 neither for `FALLBACK_END_MS = 10000`; muting keeps the output stream, so it never
-ends a call. A user Stop blocks the fallback until the browser has released both. A
-hooked call supersedes a fallback recording with no remote speech yet (stopped as
-`superseded`, discarded, browser recording started); a fallback that already heard
-speech keeps the call and the hooked call is not recorded twice. macOS has no
-fallback and ignores these inputs.
+ends a call.
+
+A user Stop or Discard on **either** route blocks the fallback until the browser
+has released both its microphone and its output stream, so stopping a browser
+recording never lets the fallback record the same call. A Stop or Discard of the
+fallback, which cannot tell which call it heard, also suppresses every call the
+hook announces before that release (a late hook of the call the user just stopped);
+a call it suppresses stays suppressed.
+
+A hooked call supersedes the fallback only when the fallback is still a possible
+false start: started less than `FALSE_START_MS` ago with no speech on either track
+(local speech is the same measure on the microphone track). It is then stopped as
+`superseded`, discarded, and the browser recording starts. Any other fallback, one
+that has run for `FALSE_START_MS` or carried remote or local speech, keeps the call
+to its normal end and the hooked call is not recorded twice. macOS has no fallback
+and ignores these inputs.
 
 ### Diagnostics
 

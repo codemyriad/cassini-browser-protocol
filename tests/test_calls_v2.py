@@ -113,6 +113,39 @@ class PolicyTests(unittest.TestCase):
             actions = policy.run(dict(case, platform='mac'))
             self.assertFalse([a for a in actions if a['route'] == 'pipewire'], case['name'])
 
+    def test_a_user_stop_holds_across_routes(self):
+        # Whichever route the user stops, and whenever the hook announces the same call,
+        # nothing starts automatically while the browser keeps its microphone and output.
+        routes = {2: [{'atMs': 0, 'callStarted': {'tabId': 2, 'callId': 'a'}},
+                      {'atMs': 1000, 'pipewire': {'mic': True, 'output': True}}],
+                  'pipewire': [{'atMs': 0, 'pipewire': {'mic': True, 'output': True}}]}
+        for route, opening in routes.items():
+            for verb in ('userStop', 'userDiscard'):
+                for late in (None, 6000, 120000):
+                    steps = opening + [{'atMs': 5000, verb: route}, {'atMs': 600000, 'tick': True}]
+                    if late is not None:
+                        steps.append({'atMs': late, 'callStarted': {'tabId': 2, 'callId': 'a'}})
+                    steps.sort(key=lambda step: step['atMs'])
+                    with self.subTest(route=route, verb=verb, late=late):
+                        actions = policy.run({'steps': steps})
+                        self.assertIn({'atMs': 5000, 'action': 'stop', 'reason': 'user'},
+                                      [{k: a.get(k) for k in ('atMs', 'action', 'reason')} for a in actions])
+                        self.assertEqual([a for a in actions if a['action'] == 'start' and a['atMs'] > 5000], [])
+
+    def test_snapshot_without_the_call_ends_it_unless_held(self):
+        start = [{'atMs': 0, 'callStarted': {'tabId': 2, 'callId': 'a'}}, {'atMs': 1000, 'remoteSpeech': 2},
+                 {'atMs': 90000, 'disconnected': True}]
+        for rows, expected in (([{'tabId': 2, 'callId': None}], 'callEnded'), ([{'tabId': 2}], 'callEnded'),
+                               ([{'tabId': 2, 'callId': 'b'}], 'callEnded'), ([], 'pageGone'),
+                               ([{'tabId': 2, 'callId': 'a'}], None)):
+            with self.subTest(rows=rows):
+                actions = policy.run({'steps': start + [{'atMs': 120000, 'meetings': rows}]})
+                self.assertEqual([a.get('reason') for a in actions if a['action'] == 'stop'], [expected] if expected else [])
+        held = start[:2] + [{'atMs': 100000, 'callEnded': {'tabId': 2, 'callId': 'a', 'reason': 'reloaded'}},
+                            {'atMs': 105000, 'disconnected': True},
+                            {'atMs': 110000, 'meetings': [{'tabId': 2, 'callId': None}]}]
+        self.assertEqual([a['action'] for a in policy.run({'steps': held})], ['start', 'hold'])
+
     def test_producer_events_drive_the_policy(self):
         # A muted joiner, five minutes muted, two minutes of remote silence, then a hang-up.
         steps = [{'atMs': 0, 'pc': 'A', 'connection': 'connected', 'remoteAudio': 1},
@@ -150,6 +183,29 @@ class WireTests(unittest.TestCase):
             validator.validate({'type': kind, 'capabilities': ['call-signals-v1', 'verified-auto-admission-v1']})
             self.assertFalse(validator.is_valid({'type': kind, 'capabilities': ['calls-v2', 'call-signals-v1']}))
             self.assertFalse(validator.is_valid({'type': kind, 'capabilities': ['calls-v3']}))
+
+    def test_popup_record_request_forms(self):
+        extension = schema('control-extension')
+        ask = {'type': 'recordRequest', 'requestId': 'popup-1', 'tabId': 2}
+        legacy = dict(ask, action='start', callGeneration='call-A', title='Weekly sync',
+                      url='https://meet.example/call', documentGeneration='doc-A', pageState='present')
+        for good in (dict(ask, action='start', callId='c'),     # calls-v2 Start on a tab with a call
+                     dict(ask, action='start'),                  # calls-v2 Start on a tab without one
+                     dict(ask, action='stop'),                   # Stop while the Start is pending
+                     dict(ask, action='stop', captureId='capture-1'),
+                     legacy):                                    # popup-record-v1 Start is unchanged
+            with self.subTest(good=good):
+                extension.validate(good)
+        for bad in (dict(legacy, callId='c'),                    # never both forms at once
+                    dict(ask, action='start', callId='c', title='Weekly sync'),
+                    dict(ask, action='start', callId='c', pageState='present'),
+                    dict(ask, action='start', callGeneration='call-A'),
+                    dict(ask, action='start', callId=''),
+                    dict(ask, action='start', callId='c', captureId='capture-1'),
+                    dict(ask, action='stop', callId='c'),
+                    dict(ask, action='stop', callGeneration='call-A')):
+            with self.subTest(bad=bad):
+                self.assertFalse(extension.is_valid(bad))
 
     def test_spec_names_every_constant_and_file(self):
         spec = (ROOT / 'SPEC-CONTROL.md').read_text()

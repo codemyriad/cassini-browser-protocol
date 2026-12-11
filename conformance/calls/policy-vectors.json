@@ -139,6 +139,27 @@
       {"atMs": 120000, "action": "stop", "route": "browser", "tabId": 4, "reason": "pageGone"},
       {"atMs": 120000, "action": "start", "route": "browser", "tabId": 3, "automatic": true, "callId": "e"}
     ]},
+    {"name": "a-call-that-ended-while-disconnected-stops-on-the-idle-row", "steps": [
+      {"atMs": 0, "callStarted": {"tabId": 2, "callId": "a"}},
+      {"atMs": 0, "userRecord": 3},
+      {"atMs": 1000, "remoteSpeech": 2},
+      {"atMs": 90000, "disconnected": true},
+      {"atMs": 120000, "meetings": [{"tabId": 2, "callId": null}, {"tabId": 3, "callId": null}]},
+      {"atMs": 200000, "tick": true}
+    ], "expect": [
+      {"atMs": 0, "action": "start", "route": "browser", "tabId": 2, "automatic": true, "callId": "a"},
+      {"atMs": 0, "action": "start", "route": "browser", "tabId": 3, "automatic": false, "callId": null},
+      {"atMs": 120000, "action": "stop", "route": "browser", "tabId": 2, "reason": "callEnded"}
+    ]},
+    {"name": "a-short-call-that-ended-while-disconnected-is-a-false-start", "steps": [
+      {"atMs": 0, "callStarted": {"tabId": 2, "callId": "a"}},
+      {"atMs": 5000, "disconnected": true},
+      {"atMs": 20000, "meetings": [{"tabId": 2, "callId": null}]}
+    ], "expect": [
+      {"atMs": 0, "action": "start", "route": "browser", "tabId": 2, "automatic": true, "callId": "a"},
+      {"atMs": 20000, "action": "stop", "route": "browser", "tabId": 2, "reason": "callEnded"},
+      {"atMs": 20000, "action": "discard", "route": "browser", "tabId": 2}
+    ]},
     {"name": "linux-fallback-records-an-unhooked-call-and-mute-does-not-end-it", "steps": [
       {"atMs": 0, "pipewire": {"mic": true, "output": false}},
       {"atMs": 1000, "pipewire": {"mic": true, "output": true}},
@@ -209,6 +230,75 @@
       {"atMs": 2000, "action": "start", "route": "pipewire", "automatic": true},
       {"atMs": 5000, "action": "stop", "route": "pipewire", "reason": "user"},
       {"atMs": 82000, "action": "start", "route": "pipewire", "automatic": true}
+    ]},
+    {"name": "stopping-a-browser-call-blocks-the-fallback-until-the-browser-lets-go", "steps": [
+      {"atMs": 0, "callStarted": {"tabId": 2, "callId": "a"}},
+      {"atMs": 1000, "remoteSpeech": 2},
+      {"atMs": 1000, "pipewire": {"mic": true, "output": true}},
+      {"atMs": 5000, "userStop": 2},
+      {"atMs": 7000, "tick": true},
+      {"atMs": 600000, "tick": true},
+      {"atMs": 600000, "callEnded": {"tabId": 2, "callId": "a", "reason": "peersClosed"}},
+      {"atMs": 601000, "pipewire": {"mic": false, "output": false}},
+      {"atMs": 700000, "pipewire": {"mic": true, "output": true}},
+      {"atMs": 710000, "tick": true}
+    ], "expect": [
+      {"atMs": 0, "action": "start", "route": "browser", "tabId": 2, "automatic": true, "callId": "a"},
+      {"atMs": 5000, "action": "stop", "route": "browser", "tabId": 2, "reason": "user"},
+      {"atMs": 702000, "action": "start", "route": "pipewire", "automatic": true}
+    ]},
+    {"name": "discarding-a-browser-call-blocks-the-fallback-too", "steps": [
+      {"atMs": 0, "pipewire": {"mic": true, "output": true}},
+      {"atMs": 1000, "callStarted": {"tabId": 2, "callId": "a"}},
+      {"atMs": 3000, "userDiscard": 2},
+      {"atMs": 60000, "tick": true}
+    ], "expect": [
+      {"atMs": 1000, "action": "start", "route": "browser", "tabId": 2, "automatic": true, "callId": "a"},
+      {"atMs": 3000, "action": "stop", "route": "browser", "tabId": 2, "reason": "user"},
+      {"atMs": 3000, "action": "discard", "route": "browser", "tabId": 2}
+    ]},
+    {"name": "stopping-the-fallback-suppresses-a-late-hook-of-the-same-call", "steps": [
+      {"atMs": 0, "pipewire": {"mic": true, "output": true}},
+      {"atMs": 5000, "userStop": "pipewire"},
+      {"atMs": 20000, "callStarted": {"tabId": 2, "callId": "a"}},
+      {"atMs": 600000, "callEnded": {"tabId": 2, "callId": "a", "reason": "peersClosed"}},
+      {"atMs": 601000, "pipewire": {"mic": false, "output": false}},
+      {"atMs": 700000, "callStarted": {"tabId": 2, "callId": "b"}}
+    ], "expect": [
+      {"atMs": 2000, "action": "start", "route": "pipewire", "automatic": true},
+      {"atMs": 5000, "action": "stop", "route": "pipewire", "reason": "user"},
+      {"atMs": 700000, "action": "start", "route": "browser", "tabId": 2, "automatic": true, "callId": "b"}
+    ]},
+    {"name": "a-long-fallback-with-only-local-speech-keeps-the-call", "steps": [
+      {"atMs": 0, "pipewire": {"mic": true, "output": true}},
+      {"atMs": 30000, "localSpeech": "pipewire"},
+      {"atMs": 302000, "callStarted": {"tabId": 2, "callId": "a"}},
+      {"atMs": 303000, "remoteSpeech": 2},
+      {"atMs": 900000, "callEnded": {"tabId": 2, "callId": "a", "reason": "peersClosed"}},
+      {"atMs": 901000, "pipewire": {"mic": false, "output": false}},
+      {"atMs": 1000000, "tick": true}
+    ], "expect": [
+      {"atMs": 2000, "action": "start", "route": "pipewire", "automatic": true},
+      {"atMs": 911000, "action": "stop", "route": "pipewire", "reason": "callEnded"}
+    ]},
+    {"name": "a-short-fallback-with-local-speech-keeps-the-call", "steps": [
+      {"atMs": 0, "pipewire": {"mic": true, "output": true}},
+      {"atMs": 5000, "localSpeech": "pipewire"},
+      {"atMs": 20000, "callStarted": {"tabId": 2, "callId": "a"}},
+      {"atMs": 100000, "pipewire": {"mic": false, "output": false}},
+      {"atMs": 120000, "tick": true}
+    ], "expect": [
+      {"atMs": 2000, "action": "start", "route": "pipewire", "automatic": true},
+      {"atMs": 110000, "action": "stop", "route": "pipewire", "reason": "callEnded"}
+    ]},
+    {"name": "a-silent-fallback-past-the-false-start-window-keeps-the-call", "steps": [
+      {"atMs": 0, "pipewire": {"mic": true, "output": true}},
+      {"atMs": 62000, "callStarted": {"tabId": 2, "callId": "a"}},
+      {"atMs": 300000, "pipewire": {"mic": false, "output": false}},
+      {"atMs": 320000, "tick": true}
+    ], "expect": [
+      {"atMs": 2000, "action": "start", "route": "pipewire", "automatic": true},
+      {"atMs": 310000, "action": "stop", "route": "pipewire", "reason": "callEnded"}
     ]},
     {"name": "mac-has-no-pipewire-fallback", "platform": "mac", "steps": [
       {"atMs": 0, "pipewire": {"mic": true, "output": true}},
