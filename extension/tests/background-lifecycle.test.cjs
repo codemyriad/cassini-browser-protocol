@@ -10,7 +10,7 @@ async function setup({hold,previous,grantError,storageGetError=false}={}) {
   const entered=new Map(), releases=new Map(), timers=new Map(), timerWaiters=new Map();
   let now=0, timerId=0;
   const signal=name=>{if(!entered.has(name))entered.set(name,deferred());return entered.get(name)};
-  const boundary=async name=>{signal(name).resolve();if(hold===name){if(!releases.has(name))releases.set(name,deferred());await releases.get(name).promise}};
+  const boundary=async name=>{signal(name).resolve();if(hold===name || Array.isArray(hold) && hold.includes(name)){if(!releases.has(name))releases.set(name,deferred());await releases.get(name).promise}};
   const later=(fn,ms)=>{const id=++timerId;timers.set(id,{fn,ms});timerWaiters.get(ms)?.resolve();return id};
   const cancel=id=>timers.delete(id);
   async function scheduled(ms) {
@@ -26,7 +26,7 @@ async function setup({hold,previous,grantError,storageGetError=false}={}) {
   const clock=class extends Date { static now(){return now} };
   const connect=event(), messages=event(), stored=previous?{cassiniActive:previous}:{};
   let nativeConnections=0,badge='REC',offscreen=false; const ports=[];
-  const chrome={webNavigation:{onCommitted:event()},scripting:{getRegisteredContentScripts:async()=>[],registerContentScripts:async()=>{}},runtime:{id:'test',onConnect:connect,onMessage:messages,getURL:name=>'chrome-extension://test/'+name,getContexts:async()=>offscreen?[{contextType:'OFFSCREEN_DOCUMENT'}]:[],sendMessage:async()=>({}),connectNative(){
+  const chrome={webNavigation:{onCommitted:event()},scripting:{getRegisteredContentScripts:async()=>[],registerContentScripts:async()=>{}},runtime:{id:'test',onConnect:connect,onMessage:messages,getURL:name=>'chrome-extension://test/'+name,getContexts:async()=>offscreen?[{contextType:'OFFSCREEN_DOCUMENT'}]:[],sendMessage:async message=>{await boundary('offscreen-'+message.type);return {}},connectNative(){
     nativeConnections++; const port={onMessage:event(),onDisconnect:event(),closed:false,disconnect(){this.closed=true;this.onDisconnect.emit()},postMessage(packet){
       void (async()=>{if(packet.type==='start')await boundary('start-ack');
       this.onMessage.emit(packet.type==='start'?{type:'started',path:'/Recording-test'}:packet.type==='stop'?{type:'stopped',path:'/Recording-test'}:{type:'ack'});})();
@@ -103,4 +103,23 @@ test('Stop releases a stalled tab grant and a late grant cannot open a host', {t
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(app.connections, 1);
   assert.equal(app.api.status().recording, true);
+});
+
+test('whole-tab Stop closes a stalled offscreen recorder and releases the pending Start', async () => {
+  const app = await setup({hold:['offscreen-start', 'offscreen-stop']});
+  const rejected = assert.rejects(app.api.start('tab'), /Recording could not start/);
+  await app.entered('offscreen-start');
+  const stopping = app.api.stop();
+  await app.advance(15000);
+  await app.entered('offscreen-stop');
+  await app.advance(15000);
+  await Promise.all([stopping, rejected]);
+  assert.equal(app.ports[0].closed, true);
+  assert.equal(app.offscreen, false);
+  assert.equal(app.badge, '');
+  app.release('offscreen-start');
+  app.release('offscreen-stop');
+  app.connectFrame();
+  await app.api.start('tracks');
+  assert.equal(app.connections, 2);
 });

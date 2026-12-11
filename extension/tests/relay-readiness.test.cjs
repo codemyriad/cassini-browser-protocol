@@ -120,3 +120,16 @@ test('a silent worker settles every connect waiter even before relayHello', () =
   assert.deepEqual(replies, [false, false, false]);
   assert.equal(f.ports[0].sent.filter(packet => packet.type === 'relayUnavailable').length, 1);
 });
+
+test('a disconnect after packet-send invalidation preserves the relay cleanup deadline', () => {
+  const f = relay(), port = f.ports[0];
+  port.onMessage.emit({type:'start', token:'old'});
+  f.invalidate();
+  f.page({type:'packet', token:'old', request:1, packet:{type:'track'}});
+  port.onDisconnect.emit();
+  const watchdog = [...f.timers.values()].find(timer => timer.ms === 10000);
+  assert.ok(watchdog);
+  watchdog.fn();
+  for (const handlers of f.handlers.values()) assert.equal(handlers.size, 0);
+  assert.equal(f.timers.size, 0);
+});

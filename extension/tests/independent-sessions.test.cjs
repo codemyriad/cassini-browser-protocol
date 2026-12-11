@@ -252,3 +252,67 @@ test('a frozen connect expires and the same tab can stop and restart with an unr
     assert.ok((await app.command(command('finish', 'stop', 2))).ok);
   } finally { app.close(); }
 });
+
+for (const independent of [true, false]) {
+  for (const phase of ['lookup', 'storage', 'badge']) {
+    test(`Stop releases a stalled ${phase} through the ${independent ? 'per-tab' : 'legacy'} command queue`, async () => {
+      const app = await setup();
+      let entered = false, release, deadline, badge = '';
+      const gate = new Promise(resolve => { release = resolve; });
+      const hold = async () => { entered = true; await gate; };
+      const get = app.chrome.tabs.get, set = app.chrome.storage.session.set;
+      app.chrome.tabs.get = async id => { if (phase === 'lookup') await hold(); return get(id); };
+      app.chrome.storage.session.set = async value => {
+        if (phase === 'storage' && value.cassiniActive) await hold();
+        return set(value);
+      };
+      app.chrome.action.setBadgeBackgroundColor = async () => { if (phase === 'badge') await hold(); };
+      app.chrome.action.setBadgeText = async value => { badge = value.text; };
+      app.api.sessionTimers.later = (fn, ms) => (deadline = {fn, ms});
+      app.api.sessionTimers.cancel = () => { deadline = null; };
+      const send = (id, action, extra) => app.command(command(id, action, 2, {independent, ...extra}));
+      try {
+        const starting = send('one', 'start');
+        await until(() => entered);
+        const captureId = app.audio[0]?.sent[0].captureId;
+        const stopping = send('stop', 'stop', {captureId});
+        await until(() => deadline?.ms === 15000);
+        deadline.fn();
+        const [start, stop] = await Promise.all([starting, stopping]);
+        assert.equal(start.ok, false);
+        assert.equal(start.code, undefined);
+        assert.equal(stop.ok, true);
+        assert.equal(app.audio.length, phase === 'lookup' ? 0 : 1);
+        if (app.audio.length) {
+          const packet = app.audio[0].sent.find(packet => packet.type === 'stop');
+          assert.ok(packet);
+          assert.equal(packet.failureReason, undefined);
+          assert.equal(app.audio[0].closed, true);
+        }
+        release();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(badge, '');
+        assert.equal((await app.chrome.storage.session.get()).cassiniActive, undefined);
+        assert.equal((await send('retry', 'start')).ok, true);
+        assert.equal((await send('finish', 'stop')).ok, true);
+      } finally { release(); app.close(); }
+    });
+  }
+}
+
+test('Stop received before Start begins still bounds a stalled lookup', async () => {
+  const app = await setup();
+  let deadline;
+  app.api.sessionTimers.later = (fn, ms) => (deadline = {fn, ms});
+  app.api.sessionTimers.cancel = () => { deadline = null; };
+  app.chrome.tabs.get = () => new Promise(() => {});
+  try {
+    const starting = app.command(command('one', 'start', 2));
+    const stopping = app.command(command('two', 'stop', 2));
+    await until(() => deadline?.ms === 15000);
+    deadline.fn();
+    assert.equal((await starting).ok, false);
+    assert.equal((await stopping).ok, true);
+    assert.equal(app.audio.length, 0);
+  } finally { app.close(); }
+});
