@@ -50,6 +50,14 @@ try {
   args:['--no-proxy-server',`--disable-extensions-except=${extension}`,`--load-extension=${extension}`]});
  const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker');
  assert.equal(await worker.evaluate(()=>chrome.runtime.getManifest().version),manifest.version);
+ // The worker starts before dynamic document-start registration finishes.
+ // The first popup check awaits site registration before the fixture navigates.
+ const popup=await context.newPage();
+ await popup.goto('chrome-extension://'+new URL(worker.url()).host+'/popup.html');
+ const tabId=await popup.evaluate(async ()=>(await chrome.tabs.getCurrent()).id);
+ await popup.evaluate(tabId=>chrome.runtime.sendMessage({target:'background',type:'status',tabId,fresh:true}),tabId);
+ await popup.close();
+ assert.deepEqual((await worker.evaluate(()=>chrome.scripting.getRegisteredContentScripts())).map(s=>s.id).sort(),['cassini-isolated','cassini-main']);
  const frames=[ordinary[1],...challenges].map(url=>`<iframe src="${url}"></iframe>`).join('');
  await context.route('**/*',route=>{
   const url=route.request().url();
