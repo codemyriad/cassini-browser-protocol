@@ -606,3 +606,17 @@ unit cases run in npm test, including virtual hang-guard cleanup. The real idle
 and Linux retained-native cases keep their document/hook/handshake, session
 identity, no-Stop/no-loss and non-silent PCM assertions. No polling sleep or
 wall-clock elapsed pass criterion remains in this fixture.
+
+## Simple call signals contract (`calls-v2`, D-1441)
+
+`tests/test_calls_v2.py` runs the oracles in `conformance/calls/` against their literal
+vectors: which frame URLs get the call hook (`origin-vectors.json`), the extension's
+callStarted/callEnded timelines including mute and silence that must change nothing
+(`producer-vectors.json`), and the desktop policy with the reload hold, snapshot
+reconciliation of a call that ended while disconnected, false-start discard, user
+Stop/Discard held across the browser and PipeWire routes, and GNOME's PipeWire
+fallback and its hand-off to a late hook (`policy-vectors.json`). It also checks the
+built-in site list against its schema and grammar and the new wire shapes against
+`schemas/`, including both popup Start forms. This proves the contract is self-consistent. It does not prove that the
+extension or either app implements it: they adopt it by running the same inputs
+against their own code, and the real Nextcloud Talk gate keeps checking recordings.

@@ -52,6 +52,7 @@ a recording that gets interrupted must still leave playable files behind.
 | `schemas/` | JSON Schema for requests, responses, sessions, control and platform topologies. |
 | `extension/` | The Chromium MV3 extension; `extension/tests/` holds its Node unit tests. |
 | `conformance/` | Host vectors and runners (`run.py`, `control/run.py`), shared oracles and fixtures. |
+| `conformance/calls/` | `calls-v2` (D-1441): built-in meeting-site list, call signal and app policy vectors with their oracles. |
 | `scenarios/` | Shared browser-test drivers and audio helpers the apps import. |
 | `tests/` | Python unit tests (`python3 -m unittest discover -s tests`) and Chromium/Playwright checks (`npm test`). |
 | `products/` | Manual live-product checklists (Teams, Zoom, Meet) and result template. |
