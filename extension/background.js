@@ -174,12 +174,14 @@ function attachFrame(frame) {
 function tabReadiness(tabId) {
   const frame = mainFrame(tabId);
   if (!frame) return null;
-  return {tabId, state:relayReady(frame) ? "ready" : "checking", hookSeen:frame.hookReady, relayAlive:frame.relayAlive};
+  const state = relayReady(frame) ? "ready" : frame.relayAlive && !frame.checking ? "unavailable" : "checking";
+  return {tabId, state, hookSeen:frame.hookReady, relayAlive:frame.relayAlive};
 }
 function browserHealth() {
   const tabs = [...new Set([...frames].map(frame => frame.tabId))].map(tabReadiness).filter(Boolean).slice(0,100);
+  const state = ["ready","checking","unavailable"].find(state => tabs.some(tab => tab.state === state)) || "idle";
   return {worker:"ready", nativeControl:appControl.port ? "connected" : "disconnected", extensionVersion, extensionInstance,
-    ...companionDiagnostics, state:tabs.some(tab => tab.state === "ready") ? "ready" : tabs.length ? "checking" : "idle", tabs};
+    ...companionDiagnostics, state, tabs};
 }
 function eligibleFrame(entry, entries) {
   while (entry) {
@@ -770,7 +772,11 @@ chrome.runtime.onConnect.addListener(port => {
   const known = documents.get(frame.tabId);
   let frameCheck;
   function admitFrame() {
-    for (const prior of frames) if (prior !== frame && prior.tabId === frame.tabId && prior.frameId === frame.frameId) prior.obsolete = true;
+    for (const prior of frames) if (prior !== frame && prior.tabId === frame.tabId && prior.frameId === frame.frameId) {
+      prior.obsolete = true;
+      if (frame.frameId !== 0 && prior.callId && prior.browserDocumentId !== frame.browserDocumentId)
+        refreshCall(frame.tabId);
+    }
     frame.obsolete = false;
     if (frame.frameId === 0) {
       replaceDocument(frame.tabId,frame.browserDocumentId,frame.browserUrl);
@@ -900,7 +906,7 @@ chrome.runtime.onConnect.addListener(port => {
       // The unlisted tab leaves the inventory. No fabricated peer-close edge.
       if (![...frames].some(other => other.tabId === frame.tabId && !other.disabled && !other.obsolete))
         activeCalls.delete(frame.tabId);
-    }
+    } else if (frame.frameId !== 0 && frame.callId && !frame.obsolete) refreshCall(frame.tabId);
     notifyControl();
     frame.finished?.();
     const session = sessions.get(frame.tabId);
@@ -1013,16 +1019,24 @@ function replaceDocument(tabId, id, url) {
 chrome.webNavigation.onCommitted.addListener(details => {
   if (details.frameId !== 0) {
     for (const frame of frames) if (frame.tabId === details.tabId && frame.frameId === details.frameId &&
-        frame.browserDocumentId !== details.documentId) frame.obsolete = true;
+        frame.browserDocumentId !== details.documentId && !frame.obsolete) {
+      frame.obsolete = true;
+      if (frame.callId) refreshCall(details.tabId);
+      notifyControl();
+    }
     if (["about:blank","about:srcdoc"].includes(details.url)) void connectTabOnDemand(details.tabId);
     return;
   }
   replaceDocument(details.tabId, details.documentId, details.url);
   notifyControl();
 });
-chrome.webNavigation.onHistoryStateUpdated?.addListener(details => {
+chrome.webNavigation.onHistoryStateUpdated?.addListener(async details => {
+  if (details.frameId !== 0) return;
+  await sitesReady;
   const prior = documents.get(details.tabId);
-  if (details.frameId === 0 && prior?.id === details.documentId) prior.url = details.url;
+  if (prior?.id === details.documentId) prior.url = details.url;
+  if (lookup(details.url) && ![...frames].some(frame => frame.tabId === details.tabId &&
+      frame.browserDocumentId === details.documentId && relayReady(frame))) await connectTabOnDemand(details.tabId);
 });
 chrome.tabs.onUpdated.addListener((id, change, tab) => {
   if (change.url || change.title !== undefined || change.status === "complete") {

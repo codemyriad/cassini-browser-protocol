@@ -64,6 +64,25 @@ try {
   await meeting.reload();
   assert.equal((await state()).siteEnabled,false);
   assert.equal(await hooked(),false);
+  // A local response on an HTTPS fixture origin exercises the actual built-in
+  // Talk path matcher without opt-in, an audible update, or a fresh popup check.
+  const talk = await context.newPage();
+  await talk.route('https://talk.example.test/**', route => route.fulfill({
+    contentType:'text/html', body:'<!doctype html><title>Talk</title>',
+  }));
+  await talk.goto('https://talk.example.test/apps/spreed/');
+  assert.equal(await talk.evaluate(() => Object.hasOwn(window, '__cassiniPageHook')), false);
+  const talkId = await worker.evaluate(async url => (await chrome.tabs.query({})).find(t => t.url === url).id, talk.url());
+  await talk.evaluate(() => history.pushState({}, '', '/call/x'));
+  await talk.waitForFunction(() => Object.hasOwn(window, '__cassiniPageHook'));
+  const startsBeforeJoin = (await state()).transitions.filter(event => event.event === 'callStarted').length;
+  await connectReceiveSlots(talk,peer,[[660]]);
+  await popup.waitForFunction(async ({tabId, startsBeforeJoin}) => {
+    const status = await chrome.runtime.sendMessage({target:'background',type:'status',tabId});
+    return status.builtin && status.tabEvidence?.callEvidence.state === 'active' &&
+      status.transitions.filter(event => event.event === 'callStarted').length === startsBeforeJoin + 1;
+  }, {tabId:talkId, startsBeforeJoin});
+  console.log('PASS Talk history navigation installs the hook before joining a call');
   console.log('PASS site opt-in hooks an open tab, detects remote audio, and stops installing on new documents after opt-out');
 } finally {
   await context?.close();
