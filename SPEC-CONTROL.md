@@ -2091,6 +2091,8 @@ any producer capability or change current app policy.
 
 ## Simple call signals (`calls-v2`, D-1441)
 
+Implemented by extension 0.2.46.
+
 This section is controlling for every control connection that configured `calls-v2`,
 and for the extension release that implements it. It replaces, on such a connection,
 the call evidence, proof and admission machinery of "Page discovery interface"

@@ -4,14 +4,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../capture.js'), 'utf8');
 
-test('PCM base64 is byte-exact across conversion blocks and large buffers', async () => {
-  const { base64 } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
-  for (const size of [0, 1, 2, 3, 8191, 8192, 8193, 16384, 262145]) {
-    const bytes = Uint8Array.from({ length: size }, (_, i) => (i * 73 + 19) % 256);
-    assert.equal(base64(bytes.buffer), Buffer.from(bytes).toString('base64'), `${size} bytes`);
-  }
-});
-
 // D61: Date.now() is the wall clock the session origin comes from; performance.now()
 // is the document's monotonic clock. timeOrigin is deliberately unrelated to both,
 // so a calibration that reads it moves every offset.

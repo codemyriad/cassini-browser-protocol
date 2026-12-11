@@ -114,7 +114,7 @@ function popupStatus(result, tab, reloadedTabId) {
         'Cassini has not verified an interactive media session. Listen-only calls are not recorded automatically; start recording manually once meeting audio is available.'};
     if (evidence.callEvidence.state === 'active') return {...view, tone:'good', title:'Interactive media session detected',
       description:(evidence.captureCapability.kind === 'separated' ?
-        'Live audio is flowing both ways. This can include microphone tests or early media.' :
+        'The extension can reach audio sources on this page.' :
         'An interactive media session is detected. Audio capture availability is checked separately in Cassini.') +
         // The call verdict comes from the page alone; only recording needs the app.
         (view.connected ? '' : ' Cassini’s app link is not connected, so the popup cannot ask it to record.')};

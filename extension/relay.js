@@ -10,7 +10,7 @@
   // revision 1 hook would record screen-share audio as Me, and a revision 2 page (with its
   // document-start collector) loses the microphone through WebAudio, so automatic recording never
   // starts on Microsoft Teams: that page needs a reload.
-  const hookRevision = 4;
+  const hookRevision = 5;
   let instanceId = null, hookReady = false, handshakeComplete = false, draining = false, retired = false, handshakeTimer = null;
   const waiters = new Set();
   const listeners = new Map();
@@ -62,8 +62,16 @@
   let port = null, token = null, drainingToken = null, pendingStart = null;
   const pending = new Set();
   let sourceCount, heard = false, hidden = false;
-  const control = message => window.postMessage({ channel: "cassini-control", ...message,
-    ...(message.type === "start" ? {moduleURL, workletURL} : {}) }, "*");
+  let channel;
+  function bind() {
+    channel?.close();
+    const {port1, port2} = new MessageChannel();
+    channel = port1;
+    channel.onmessage = receivePage;
+    window.dispatchEvent(new MessageEvent("cassini-port", {ports:[port2]}));
+  }
+  const control = message => channel?.postMessage({...message,
+    ...(message.type === "start" ? {moduleURL, workletURL} : {})});
   function armHandshake(ms) {
     clearTimeout(handshakeTimer);
     handshakeTimer = setTimeout(() => {
@@ -76,6 +84,7 @@
       instanceId = message.instanceId; hookReady = false; handshakeComplete = false; draining = !!drainingToken;
       send({type:"relayHello", protocol, instanceId});
       if (draining) send({type:"relayDraining", protocol, instanceId});
+      if (!channel) bind();
       control({type:"handshake", protocol, instanceId});
       armHandshake(draining ? 10000 : 1500);
       return;
@@ -147,11 +156,7 @@
     send({ type: "pageState", state: "present" });
     control({ type: "discover" });
   });
-  listen("message", event => {
-    // isTrusted rejects synthetic dispatchEvent, not page postMessage forgery.
-    // Admission uses the unconditionally claimed immutable native global;
-    // discovery only wakes a browser-bound read of it, never supplies proof.
-    if (event.isTrusted !== true || event.source !== window || event.data?.channel !== "cassini-page") return;
+  function receivePage(event) {
     const { type, packet, request } = event.data;
     if (retired && !(drainingToken && event.data.token === drainingToken)) return;
     if (type === "hookDraining") {
@@ -180,11 +185,10 @@
       if (Number.isInteger(count) && count >= 0 && count <= 64) {
         if (count > 0 && !port && !retired) connect();
         sourceCount = count;
-        heard = event.data.heard === true;
-        const generations = {};
-        for (const key of ["documentGeneration", "callGeneration"])
-          if (typeof event.data[key] === "string" && event.data[key].length > 0 && event.data[key].length <= 200) generations[key] = event.data[key];
-        send({ type, sourceCount, heard, ...generations });
+        const callId = event.data.callId;
+        if (callId !== null && (typeof callId !== "string" || !callId || utf8ByteLength(callId) > 200)) return;
+        heard = !!callId;
+        send({type, sourceCount, heard, callId});
       }
       return;
     }
@@ -204,7 +208,13 @@
     if (type === "packet" && ["track", "audio", "trackEnd", "sources"].includes(packet?.type)) {
       if (packet.type === "track" && typeof packet.label === "string") packet.label = stripControlChars(packet.label, 200);
       try {
-        if (JSON.stringify(packet).length > 400000) throw new Error();
+        if (packet.type === "audio") {
+          if (!(packet.pcm instanceof ArrayBuffer) || packet.pcm.byteLength > 294912) throw new RangeError();
+          const bytes = new Uint8Array(packet.pcm);
+          let text = "";
+          for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+          packet.pcm = btoa(text);
+        }
       } catch {
         control({type:"ack", token, request, error:"Audio packet exceeds the transport limit.", code:"invalid", scope:"source"});
         return;
@@ -227,5 +237,5 @@
       send({ type, ...details });
       if (type === "stopped") { token = null; pending.clear(); }
     }
-  });
+  }
 })();
