@@ -620,3 +620,31 @@ built-in site list against its schema and grammar and the new wire shapes agains
 `schemas/`, including both popup Start forms. This proves the contract is self-consistent. It does not prove that the
 extension or either app implements it: they adopt it by running the same inputs
 against their own code, and the real Nextcloud Talk gate keeps checking recordings.
+
+D-1405 host and broker lifecycle vectors (`conformance/control/lifecycle.py LAUNCHER`,
+SPEC-CONTROL.md "Lifecycle conformance runner") start real service and client processes of
+two installation identities on a private socket and directory, never the user's running
+app. Pass conditions are counts and identities: the `start` and `admitted` lines in the
+start log, the service `instance` every probe sees, and each client's outcome. Clients
+rotate through every pair of client kind and installation, the whole rotation at least once
+however short the run, and convergence runs once with each installation owning the
+service. The 60 s and 45 s durations are how long the stimulus runs, not elapsed-time
+assertions; every launcher command, including a second `service` start deciding its
+election and `quit` returning once the service has ended, is waited on as a process exit
+with a failure-only bound, never a fixed observation window. Both launchers wait on events
+too: a starting client blocks on the service's stdout pipe, which the service closes once
+it listens or is refused and which ends empty when it loses the election or crashes; `quit`
+blocks until the service process is gone (the reference launcher on the `flock` the service
+holds for life, the portable one on end-of-file of the quit connection after the service's
+`bye`). Each such wait has a bound that fails the command. `tests/test_lifecycle.py` runs
+short versions against the reference launcher and seven broken launchers (a client that
+retires another installation's service; one that does so only from the watcher; only
+installation A's clients doing so; a second start that takes the endpoint; one that takes
+it only after a delay; a client that replaces a service of another protocol; starts that
+ignore the budget), each of which must fail its own case, and checks the budget bound
+against `service_budget.py`; CI also runs the literal durations against the reference
+launcher. The runner opens no IPC and sends no Unix-only signal, and
+`tests/test_lifecycle_portable.py` drives a launcher built on `multiprocessing.connection`
+(Unix socket, or named pipe on Windows) through convergence, incumbent and mismatch on
+Linux and, in `.github/workflows/lifecycle-windows.yml`, on Windows. A product host proves
+the rules only when its own launcher passes: GNOME first, then macOS and Windows.
