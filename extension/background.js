@@ -77,16 +77,31 @@ const history = [], aliases = new Map();
 let nextAlias = 0;
 const unavailable = new Set();
 const lookup = url => meetingSite(url, builtins, enabled);
+let inventoryLoaded = false;
 function rememberTab(tab) {
-  if (lookup(tab.url)) listed.set(tab.id, tab);
-  else listed.delete(tab.id);
+  const prior = listed.get(tab.id);
+  if (!lookup(tab.url)) return listed.delete(tab.id);
+  if (prior?.url === tab.url && prior.title === tab.title) return false;
+  listed.set(tab.id, {id:tab.id, url:tab.url, title:tab.title});
+  return true;
+}
+let inventoryWrite = Promise.resolve();
+function persistInventory() {
+  const write = () => chrome.storage.session.set({cassiniMeetingTabs:[...listed.values()]});
+  inventoryWrite = inventoryWrite.then(write, write).catch(() => {});
 }
 const sitesReady = (async () => {
   builtins = (await (await fetch(chrome.runtime.getURL("meeting-origins.json"))).json()).sites;
   const stored = await chrome.storage.local.get("enabledSites");
   enabled = [...new Set((Array.isArray(stored.enabledSites) ? stored.enabledSites : []).map(siteKey).filter(Boolean))].slice(0,100);
   await registerSites(chrome.scripting, builtins, enabled);
-  for (const tab of await chrome.tabs.query({})) rememberTab(tab);
+  // A reconnect alarm can wake a cold worker. Restore the event-maintained
+  // inventory from session memory without enumerating the browser again.
+  const {cassiniMeetingTabs} = await chrome.storage.session.get("cassiniMeetingTabs").catch(() => ({}));
+  const cached = Array.isArray(cassiniMeetingTabs);
+  for (const tab of cached ? cassiniMeetingTabs : await chrome.tabs.query({})) rememberTab(tab);
+  inventoryLoaded = true;
+  if (!cached) persistInventory();
 })();
 let siteChanges = sitesReady;
 function changeSite(tabId, key, enable) {
@@ -102,10 +117,17 @@ function changeSite(tabId, key, enable) {
     try { await chrome.storage.local.set({enabledSites:values}); }
     catch (error) { await registerSites(chrome.scripting, builtins, enabled); throw error; }
     enabled = values;
+    if (!enable) for (const frame of frames) {
+      if (siteKey(frame.browserUrl) !== key || lookup(frame.browserUrl)) continue;
+      frame.disabled = true;
+      if (!sessions.has(frame.tabId)) { try { frame.port.postMessage({type:"detach"}); } catch {} }
+    }
+    if (enable) for (const frame of frames) if (lookup(frame.browserUrl)) frame.disabled = false;
     for (const other of await chrome.tabs.query({url:key+"/*"})) {
       rememberTab(other);
       if (enable) await connectTabOnDemand(other.id);
     }
+    persistInventory();
     notifyControl();
   });
   siteChanges = change.catch(() => {});
@@ -549,6 +571,9 @@ async function stop(session = firstSession(), reason = "user") {
       session.host?.close();
       if (sessions.get(session.tabId) === session) sessions.delete(session.tabId);
       transition(session.tabId, "recordingStopped", reason);
+      for (const frame of frames) if (frame.tabId === session.tabId && frame.disabled) {
+        try { frame.port.postMessage({type:"detach"}); } catch {}
+      }
       saved.set(session.tabId, lastStatus);
       if (saved.size > 100) saved.delete(saved.keys().next().value);
       await persistSessions().catch(() => { lastStatus.message += " Cassini could not update recording status."; });
@@ -741,12 +766,26 @@ chrome.runtime.onConnect.addListener(port => {
   if (port.name !== "cassini-frame" || port.sender?.id !== chrome.runtime.id || !port.sender.tab) return;
   const frame = { port, tabId: port.sender.tab.id, frameId: port.sender.frameId ?? 0, browserDocumentId:typeof port.sender.documentId === "string" ? port.sender.documentId : null, browserUrl:port.sender.url, sourceCount: 0, heard: false, checking:true, relayAlive:false, hookReady:false };
   if (pageState(frame.tabId) === "closed") return;
-  if (frame.frameId === 0) {
-    documents.set(frame.tabId,{id:frame.browserDocumentId,url:frame.browserUrl});
-    setPageState(frame.tabId, "present");
+  if (port.sender.documentLifecycle && port.sender.documentLifecycle !== "active") return;
+  const known = documents.get(frame.tabId);
+  let frameCheck;
+  function admitFrame() {
+    for (const prior of frames) if (prior !== frame && prior.tabId === frame.tabId && prior.frameId === frame.frameId) prior.obsolete = true;
+    frame.obsolete = false;
+    if (frame.frameId === 0) {
+      replaceDocument(frame.tabId,frame.browserDocumentId,frame.browserUrl);
+      setPageState(frame.tabId, "present");
+    }
   }
-  for (const prior of frames) if (prior.tabId === frame.tabId && prior.frameId === frame.frameId) prior.obsolete = true;
   frames.add(frame);
+  if (frame.frameId === 0 && known && known.id !== frame.browserDocumentId && chrome.webNavigation.getFrame) {
+    // A delayed port can arrive on either side of onCommitted. Ask Chrome
+    // about this one document before replacing the current call owner.
+    frame.obsolete = true;
+    frameCheck = chrome.webNavigation.getFrame({tabId:frame.tabId,frameId:0}).then(current => {
+      if (frames.has(frame) && current?.documentId === frame.browserDocumentId && pageState(frame.tabId) !== "closed") admitFrame();
+    }).catch(() => {});
+  } else admitFrame();
   if (!identitiesHydrated && frame.frameId === 0) void recovery.then(() => {
     if (frames.has(frame) && !frame.obsolete) setPageState(frame.tabId, "present");
   });
@@ -760,12 +799,13 @@ chrome.runtime.onConnect.addListener(port => {
   };
   port.onMessage.addListener(async message => {
     if (!identitiesHydrated) await recovery;
+    if (frameCheck) await frameCheck;
     if (!frames.has(frame)) return;
     if (message.type === "relayHello" || message.type === "relayDraining" || message.type === "relayReady" || message.type === "relayUnavailable") {
       if (message.protocol !== relayProtocol || message.instanceId !== extensionInstance) return;
       if (message.type === "relayDraining") {
         if (!frame.checking || frame.drainingDeadline) return;
-        frame.drainingDeadline = true; frame.relayAlive = true; frame.observerDocumentStart = message.observerDocumentStart === true;
+        frame.drainingDeadline = true; frame.relayAlive = true;
         armHandshakeDeadline(DRAIN_READY_DEADLINE_MS);
         return;
       }
@@ -856,6 +896,11 @@ chrome.runtime.onConnect.addListener(port => {
     void chrome.runtime.lastError;
     relayTimers.cancel(frame.handshakeDeadline);
     frames.delete(frame);
+    if (frame.disabled) {
+      // The unlisted tab leaves the inventory. No fabricated peer-close edge.
+      if (![...frames].some(other => other.tabId === frame.tabId && !other.disabled && !other.obsolete))
+        activeCalls.delete(frame.tabId);
+    }
     notifyControl();
     frame.finished?.();
     const session = sessions.get(frame.tabId);
@@ -890,12 +935,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       const scoped = Object.prototype.hasOwnProperty.call(message, "tabId");
       if (scoped && !validTabId(message.tabId))
         return {error:"Choose a valid browser tab.", code:"invalid"};
-      // Opening the popup asks for a fresh look at this tab. A tab with no live relay
-      // (it opened before the extension, or its port was lost) is reconnected now,
-      // not left to the next install/startup repair. A relay whose hook is missing
-      // needs a reload, which repair cannot provide, so it is not retried here.
-      // Only the check made when the popup opens (`fresh`) touches the page; the popup's
-      // refreshes read worker state alone and never run scripts in the meeting tab.
+      // Probe once on open. Change notifications read cached frame state.
       const fresh = scoped && message.fresh === true;
       if (fresh) await connectTabOnDemand(message.tabId);
       const result={...(scoped ? popupTabStatus(message.tabId) : status()),browserHealth:browserHealth(), transitions:history};
@@ -946,7 +986,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 });
 chrome.tabs.onRemoved.addListener(id => {
   updateCall(id, undefined, "tabClosed");
-  aliases.delete(id); documents.delete(id); listed.delete(id); unavailable.delete(id);
+  aliases.delete(id); documents.delete(id); unavailable.delete(id);
+  const forget = () => { if (listed.delete(id)) persistInventory(); };
+  if (inventoryLoaded) forget(); else void sitesReady.then(forget);
   clearRecordRequest(id);
   if (!sessions.has(id) && ![...frames].some(f => f.tabId === id)) { notifyControl(); return; }
   setPageState(id, "closed");
@@ -959,18 +1001,23 @@ chrome.tabs.onRemoved.addListener(id => {
   if (session?.keepOnNavigation) armClosedWatchdog(session);
   notifyControl();
 });
+function replaceDocument(tabId, id, url) {
+  const prior = documents.get(tabId);
+  if (prior?.id === id) return;
+  if (activeCalls.has(tabId)) updateCall(tabId, undefined,
+    callAddress(prior?.url ?? listed.get(tabId)?.url) === callAddress(url) ? "reloaded" : "navigated");
+  documents.set(tabId,{id,url});
+  if (sessions.has(tabId)) setPageState(tabId,"navigating");
+  for (const frame of frames) if (frame.tabId === tabId && frame.browserDocumentId !== id) frame.obsolete = true;
+}
 chrome.webNavigation.onCommitted.addListener(details => {
   if (details.frameId !== 0) {
+    for (const frame of frames) if (frame.tabId === details.tabId && frame.frameId === details.frameId &&
+        frame.browserDocumentId !== details.documentId) frame.obsolete = true;
     if (["about:blank","about:srcdoc"].includes(details.url)) void connectTabOnDemand(details.tabId);
     return;
   }
-  const prior = documents.get(details.tabId);
-  if (prior?.id === details.documentId) return;
-  if (activeCalls.has(details.tabId)) updateCall(details.tabId, undefined,
-    callAddress(prior?.url ?? listed.get(details.tabId)?.url) === callAddress(details.url) ? "reloaded" : "navigated");
-  documents.set(details.tabId, {id:details.documentId, url:details.url});
-  if (sessions.has(details.tabId)) setPageState(details.tabId, "navigating");
-  for (const frame of frames) if (frame.tabId === details.tabId && frame.browserDocumentId !== details.documentId) frame.obsolete = true;
+  replaceDocument(details.tabId, details.documentId, details.url);
   notifyControl();
 });
 chrome.webNavigation.onHistoryStateUpdated?.addListener(details => {
@@ -979,8 +1026,11 @@ chrome.webNavigation.onHistoryStateUpdated?.addListener(details => {
 });
 chrome.tabs.onUpdated.addListener((id, change, tab) => {
   if (change.url || change.title !== undefined || change.status === "complete") {
-    if (tab) rememberTab(tab);
-    notifyControl();
+    const changed = () => {
+      if (tab && rememberTab(tab)) { persistInventory(); notifyControl(); }
+      else if (sessions.has(id) || activeCalls.has(id)) notifyControl();
+    };
+    if (inventoryLoaded) changed(); else void sitesReady.then(changed);
   }
   if (change.audible === true) void connectTabOnDemand(id);
 });

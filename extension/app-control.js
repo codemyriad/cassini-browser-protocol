@@ -292,7 +292,11 @@ export class AppControl {
   }
   handleConfigure(port, message) {
     const values = message.capabilities;
-    if (!Array.isArray(values) || !values.every(value => typeof value === "string")) return;
+    if (!Array.isArray(values) || values.length > 2 || new Set(values).size !== values.length ||
+        values.some(value => !["calls-v2","call-signals-v1","verified-auto-admission-v1"].includes(value)) ||
+        (values.includes("calls-v2") && values.length !== 1) ||
+        (values.includes("verified-auto-admission-v1") && !values.includes("call-signals-v1")) ||
+        Object.keys(message).some(key => !["type","capabilities"].includes(key))) return;
     if (this.callsV2 && !values.includes("calls-v2")) this.failRecordRequests();
     this.callsV2 = values.includes("calls-v2") && this.capabilities.includes("calls-v2");
     this.send(port, {type:"configured", capabilities:this.callsV2 ? ["calls-v2"] : []});

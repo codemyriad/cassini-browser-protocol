@@ -19,6 +19,26 @@
     if (!property?.writable || typeof property.value !== "function") return;
     methods[name] = property.value;
   }
+  // Keep the installed descriptors so an opt-out can restore the page's APIs.
+  // Leave any method the site subsequently replaced in the site's hands.
+  const wrappers = [];
+  function saveMethods(owner, names) {
+    if (!owner) return;
+    for (const name of names) wrappers.push({owner, name, original:Object.getOwnPropertyDescriptor(owner,name)});
+  }
+  saveMethods(window, ["RTCPeerConnection","webkitRTCPeerConnection"]);
+  saveMethods(prototype, [...Object.keys(methods), "constructor", "addIceCandidate"]);
+  saveMethods(globalThis, ["MediaStreamAudioSourceNode","MediaElementAudioSourceNode","MediaStreamAudioDestinationNode",
+    "MediaStreamTrackAudioSourceNode","MediaStreamTrackProcessor","MediaStreamTrackGenerator"]);
+  saveMethods((globalThis.AudioContext || globalThis.webkitAudioContext)?.prototype,
+    ["createMediaStreamSource","createMediaElementSource","createMediaStreamDestination","createMediaStreamTrackSource"]);
+  saveMethods(globalThis.AudioNode?.prototype, ["connect","disconnect"]);
+  saveMethods(globalThis.Worker?.prototype, ["postMessage"]);
+  saveMethods(navigator.mediaDevices, ["getUserMedia","getDisplayMedia"]);
+  saveMethods(globalThis.MediaStream?.prototype, ["clone"]);
+  saveMethods(globalThis.RTCRtpSender?.prototype, ["replaceTrack","setParameters"]);
+  saveMethods(globalThis.MediaStreamTrack?.prototype, ["clone"]);
+  let detached = false;
   const getTransceivers = pc => Reflect.apply(methods.getTransceivers, pc, []);
   const getSenders = pc => Reflect.apply(methods.getSenders, pc, []);
   const closed = pc => closedPeers.has(pc) || pc.signalingState === "closed" || pc.connectionState === "closed";
@@ -442,6 +462,7 @@
   const connected = pc => pc.connectionState === "connected" && !closed(pc);
   const observedTracks = new WeakSet();
   function discover(force = false) {
+    if (detached) return;
     const tracks = new Set();
     for (const pc of peers) {
       if (closed(pc)) { retirePeer(pc); continue; }
@@ -469,7 +490,7 @@
     }
   }
   function remember(pc) {
-    if (closed(pc) || peers.has(pc)) return;
+    if (detached || closed(pc) || peers.has(pc)) return;
     peers.add(pc);
     for (const event of ["connectionstatechange", "track", "signalingstatechange"])
       pc.addEventListener(event, () => discover());
@@ -501,7 +522,7 @@
   let active = null, waitingHandshake = null, replacement = null;
   const emit = (token, value) => channel?.postMessage({token, ...value},
     value.packet?.type === "audio" ? [value.packet.pcm] : []);
-  window.addEventListener("cassini-port", event => {
+  function bindChannel(event) {
     const port = event.ports?.[0];
     if (!port) return;
     event.stopImmediatePropagation();
@@ -519,9 +540,24 @@
     channel = port;
     port.onmessage = receive;
     discover(true);
-  }, true);
+  }
+  window.addEventListener("cassini-port", bindChannel, true);
   async function receive(event) {
     const message = event.data;
+    if (message.type === "detach" && !active) {
+      detached = true;
+      clearTimeout(closeTimer);
+      peers.clear();
+      window.removeEventListener("cassini-port", bindChannel, true);
+      for (const {owner,name,original,installed} of wrappers) {
+        if (!installed || Object.getOwnPropertyDescriptor(owner,name)?.value !== installed) continue;
+        if (original) Object.defineProperty(owner,name,original);
+        else delete owner[name];
+      }
+      delete globalThis.__cassiniPageHook;
+      channel.close();
+      return;
+    }
     if (message.type === "handshake") {
       if (message.protocol === 1 && typeof message.instanceId === "string" && message.instanceId.length > 0 && message.instanceId.length <= 128) {
         // A replacement relay cannot start a new capture until the departing
@@ -760,6 +796,10 @@
         waitingHandshake = null;
       }
     }
+  }
+  for (const entry of wrappers) {
+    const value = Object.getOwnPropertyDescriptor(entry.owner,entry.name)?.value;
+    if (value !== entry.original?.value) entry.installed = value;
   }
   globalThis.__cassiniPageHook = {protocol:1, revision:hookRevision};
 });

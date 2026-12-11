@@ -57,6 +57,7 @@ try {
   }, tabId);
 
   assert.equal((await enable(false))?.error,undefined);
+  await meeting.waitForFunction(() => !Object.hasOwn(window, '__cassiniPageHook'));
   await meeting.reload();
   assert.equal((await state()).siteEnabled,false);
   assert.equal(await hooked(),false);

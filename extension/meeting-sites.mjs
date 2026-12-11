@@ -26,10 +26,16 @@ export function meetingSite(value, builtins, enabled) {
 export async function registerSites(scripting, builtins, enabled) {
   const patterns = [...new Set([...builtins.flatMap(site => site.matches), ...enabled.map(site => site + '/*')])];
   const registered = await scripting.getRegisteredContentScripts();
-  for (const [world, file] of [['MAIN', 'page-hook.js'], ['ISOLATED', 'relay.js']]) {
-    const id = 'cassini-' + world.toLowerCase();
-    const script = {id, world, js:[file], matches:patterns, allFrames:true, runAt:'document_start'};
-    if (registered.some(entry => entry.id === id)) await scripting.updateContentScripts([script]);
-    else await scripting.registerContentScripts([script]);
+  const scripts = [['MAIN', 'page-hook.js'], ['ISOLATED', 'relay.js']].map(([world,file]) => ({
+    id:'cassini-' + world.toLowerCase(), world, js:[file], matches:patterns, allFrames:true, runAt:'document_start'
+  }));
+  const missing = [], changed = [];
+  for (const script of scripts) {
+    const current = registered.find(entry => entry.id === script.id);
+    if (!current) missing.push(script);
+    else if (current.matches.length !== patterns.length || patterns.some(pattern => !current.matches.includes(pattern)))
+      changed.push(script);
   }
+  if (missing.length) await scripting.registerContentScripts(missing);
+  if (changed.length) await scripting.updateContentScripts(changed);
 }
