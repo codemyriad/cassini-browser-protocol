@@ -109,6 +109,7 @@
     }
     pending.clear(); pendingStart = null; token = null; port = null;
     hookReady = false; handshakeComplete = false; draining = false; instanceId = null;
+    clearTimeout(handshakeTimer); settle();
     if (!valid()) retire();
     else if (heard && !hidden) connect();
   }
@@ -118,6 +119,7 @@
     try { connected = chrome.runtime.connect({ name: "cassini-frame" }); }
     catch { retire(); return; }
     port = connected;
+    armHandshake(1500);
     connected.onMessage.addListener(receive);
     // Reconnect asks the hook for fresh evidence; never replay a stale latch.
     control({ type: "discover" });

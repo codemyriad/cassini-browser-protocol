@@ -219,3 +219,36 @@ test('explicit Stop during startup finalizes instead of requesting native fallba
     assert.equal(app.audio[0].closed,true);
   } finally { release?.(); app.close(); }
 });
+
+test('a frozen connect expires and the same tab can stop and restart with an unresponsive subframe', async () => {
+  const app = await setup();
+  try {
+    app.frame(2, 1, 7);
+    let deadline, frozen = true;
+    const probes = [];
+    app.api.relayTimers.later = (fn, ms) => (deadline = {fn, ms});
+    app.api.relayTimers.cancel = timer => { if (deadline === timer) deadline = null; };
+    app.chrome.tabs.sendMessage = (id, message, target) => {
+      probes.push([id, message.type, target?.frameId]);
+      if (frozen || target?.frameId !== 0) return new Promise(() => {});
+      return Promise.resolve({connected:true});
+    };
+    const first = app.command(command('frozen', 'start', 2));
+    await until(() => deadline);
+    assert.equal(deadline.ms, 2500);
+    deadline.fn();
+    const result = await first;
+    assert.equal(result.code, 'pageUnreachable');
+    assert.equal(deadline, null);
+    assert.equal(app.audio.length, 0);
+
+    frozen = false;
+    const [stop, restart] = await Promise.all([
+      app.command(command('stop', 'stop', 2)), app.command(command('retry', 'start', 2))
+    ]);
+    assert.ok(stop.ok && restart.ok);
+    assert.deepEqual(probes, [[2, 'cassini-connect', 0], [2, 'cassini-connect', 0]]);
+    assert.equal(app.audio.length, 1);
+    assert.ok((await app.command(command('finish', 'stop', 2))).ok);
+  } finally { app.close(); }
+});

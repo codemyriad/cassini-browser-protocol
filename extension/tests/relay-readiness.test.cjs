@@ -106,3 +106,17 @@ test('only Start publishes capture URLs and oversized requests receive a source 
   f.page({type:'packet',token:'capture',request:8,packet:{type:'track',label:'A\u202eB\u0085C'}});
   assert.equal(port.sent.at(-1).packet.label,'ABC');
 });
+
+test('a silent worker settles every connect waiter even before relayHello', () => {
+  const f = relay(), replies = [];
+  const probe = () => f.runtime.emit({type:'cassini-connect'}, {}, reply => replies.push(reply.connected));
+  probe();
+  probe();
+  assert.deepEqual(replies, []);
+  const [timer] = f.timers.values();
+  assert.equal(timer.ms, 1500);
+  timer.fn();
+  probe();
+  assert.deepEqual(replies, [false, false, false]);
+  assert.equal(f.ports[0].sent.filter(packet => packet.type === 'relayUnavailable').length, 1);
+});

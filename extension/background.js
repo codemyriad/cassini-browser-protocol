@@ -19,6 +19,7 @@ const frames = new Set();
 // extension reload/update. No content script can read this storage area.
 const relayProtocol = 1;
 const TAB_READY_DEADLINE_MS = 2500;
+const STOP_DEADLINE_MS = 15000;
 const DRAIN_READY_DEADLINE_MS = 10000;
 const relayTimers = {later:(fn,ms)=>setTimeout(fn,ms), cancel:id=>clearTimeout(id)};
 const extensionVersion = chrome.runtime.getManifest?.().version || "test";
@@ -558,11 +559,15 @@ async function stop(session = firstSession(), reason = "user") {
   session.stopping = true;
   notifyControl();
   session.stopPromise = (async () => {
-    await session.starting?.catch(() => {});
+    // Give in-flight startup work a chance to finish before draining. Expire
+    // both waiters together so the original Start releases its queue slot too.
+    const timer = setTimeout(() => session.expireStart?.(), STOP_DEADLINE_MS);
+    try { await session.starting?.catch(() => {}); }
+    finally { clearTimeout(timer); }
     try {
       if (session.mode === "tracks") {
         await Promise.all([...session.frames].map(frame => new Promise(resolve => {
-          const timer = setTimeout(() => { session.problem ??= "Part of the meeting page did not finish sending audio. Its last moments are missing from the recording."; resolve(); }, 15000);
+          const timer = setTimeout(() => { session.problem ??= "Part of the meeting page did not finish sending audio. Its last moments are missing from the recording."; resolve(); }, STOP_DEADLINE_MS);
           frame.finished = () => { clearTimeout(timer); frame.finished = null; resolve(); };
           try { frame.port.postMessage({ type: "stop", token: session.token }); }
           catch { frame.finished(); }
@@ -647,16 +652,25 @@ async function start(mode, tabId = null, options = {}) {
         throw new Error("Recording could not start.");
       }
     };
-    session.starting = (async () => {
+    const stopDeadline = new Promise((_, reject) => {
+      session.expireStart = () => reject(new Error("Recording could not start."));
+    });
+    const startup = (async () => {
       let streamId;
       if (mode === "tracks") {
-        await chrome.tabs.sendMessage(tab.id, { type: "cassini-connect" }).catch(() => {});
+        // An absent top-level receiver can still have a ready meeting iframe.
+        // A message that never returns must release the command queue.
+        const timedOut = Symbol();
+        const response = await raceWithTimeout(
+          chrome.tabs.sendMessage(tab.id, { type: "cassini-connect" }, { frameId: 0 }).catch(() => null),
+          TAB_READY_DEADLINE_MS, timedOut
+        );
         checkStarting();
         const deadline = Date.now() + 500;
-        while (!session.stopping && ![...frames].some(frame => frame.tabId === tab.id && relayReady(frame)) && Date.now() < deadline) {
+        while (response !== timedOut && !session.stopping && ![...frames].some(frame => frame.tabId === tab.id && relayReady(frame)) && Date.now() < deadline) {
           await new Promise(resolve => setTimeout(resolve, 50));
         }
-        if (![...frames].some(frame => frame.tabId === tab.id && relayReady(frame))) throw refused("Cassini cannot reach this page yet. Try again from the meeting tab.", "pageUnreachable");
+        if (response === timedOut || ![...frames].some(frame => frame.tabId === tab.id && relayReady(frame))) throw refused("Cassini cannot reach this page yet. Try again from the meeting tab.", "pageUnreachable");
 
       } else {
         try { streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id }); }
@@ -716,6 +730,7 @@ async function start(mode, tabId = null, options = {}) {
       await chrome.action.setBadgeText({ text: "REC" });
       notifyControl();
     })();
+    session.starting = Promise.race([startup, stopDeadline]);
     try { await session.starting; } catch (error) {
       session.problem ??= error.message;
       if (session.sourceOutcomes && session.tabSourceId && !session.stopping && !session.host?.closed) {
@@ -727,7 +742,7 @@ async function start(mode, tabId = null, options = {}) {
       if (session.independent && session.path && !session.stopping) { session.loss = true; session.lossCause ??= error.lossCause || "startupError"; }
       await stop(session);
       throw error;
-    }
+    } finally { delete session.expireStart; }
   } finally { if (pendingStarts.get(key) === request) pendingStarts.delete(key); }
 }
 

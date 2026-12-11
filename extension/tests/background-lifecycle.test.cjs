@@ -89,3 +89,18 @@ test('failure at host ACK, storage persistence or offscreen creation joins start
 test('a storage read error does not make all popup status requests fail',{timeout:10000},async()=>{
  const app=await setup({storageGetError:true});assert.equal(app.api.status().recording,false);assert.match(app.api.status().message,/could not check/);assert.equal(app.badge,'');
 });
+
+test('Stop releases a stalled tab grant and a late grant cannot open a host', {timeout:10000}, async () => {
+  const app = await setup({hold:'grant'});
+  const rejected = assert.rejects(app.api.start('tab'), /Recording could not start/);
+  await app.entered('grant');
+  const stopping = app.api.stop();
+  await app.advance(15000);
+  await Promise.all([stopping, rejected]);
+  app.connectFrame();
+  await app.api.start('tracks');
+  app.release('grant');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.connections, 1);
+  assert.equal(app.api.status().recording, true);
+});
