@@ -43,9 +43,12 @@ try {
   assert.equal(await hooked(),false);
   assert.equal((await state()).browserHealth.tabs.some(tab => tab.tabId === tabId),false);
 
+  await connectReceiveSlots(meeting,peer,[[440]]);
+  assert.equal(await hooked(),false);
   assert.equal((await enable(true))?.error,undefined);
   await meeting.waitForFunction(() => Object.hasOwn(window, '__cassiniPageHook'));
-  await connectReceiveSlots(meeting,peer,[[440]]);
+  // An ordinary meeting stats read touches the existing peer after installation.
+  await meeting.evaluate(async () => { await topologyPeer.getStats(); });
   await popup.waitForFunction(async tabId => {
     const status = await chrome.runtime.sendMessage({target:'background',type:'status',tabId});
     return status.siteEnabled && status.tabEvidence?.callEvidence.state === 'active';
