@@ -271,6 +271,12 @@ async function setTalkMuted(page, muted) {
   }
 }
 
+// Waits (failure-only bound) until Talk's own control shows the requested mute state.
+async function confirmTalkMuted(page, muted) {
+  const pattern = muted ? /^Unmute(?: audio)?(?: \(.*\))?$/i : /^Mute(?: audio)?(?: \(.*\))?$/i;
+  await page.getByRole('button', {name: pattern}).first().waitFor({state: 'visible', timeout: 15000});
+}
+
 async function inspectPopup(popup) {
   await recheckPopup(popup);
   return popup.evaluate(() => ({
@@ -413,13 +419,18 @@ try {
   // Phase 2: Sustained silence (mute all 4 remote peers; local stays unmuted with silent wave(0) mic).
   // Event-driven: every callSignals published after the mute must show the received-media hold
   // renewing same-call active, then a fresh unknown/unverified withdrawal once the hold lapses.
-  // Only pre-mute signals are excluded; the deadlines fail the phase, they never pace it.
+  // The silence boundary is taken only after every remote peer's Talk control confirms the
+  // mute: signals from while some peers were still sending must stay same-call active but
+  // never count as held renewals. The deadlines fail the phase, they never pace it.
   phase = 'sustainedSilence';
+  const muteStartIdx = events.length;
+  for (const page of remotePages) await setTalkMuted(page, true);
+  for (const page of remotePages) await confirmTalkMuted(page, true);
   const silenceStartIdx = events.length;
   const silenceStart = Date.now();
-  for (const page of remotePages) await setTalkMuted(page, true);
   const silence = await observeSilenceWithdrawal({
     events,
+    muteStartIndex: muteStartIdx,
     startIndex: silenceStartIdx,
     subscribe: listener => {
       controlListeners.add(listener);
@@ -437,6 +448,7 @@ try {
   const silenceWithdrawalIdx = events.indexOf(silence.withdrawal);
   report.phases.sustainedSilence = {
     withdrawalMs: silence.withdrawalMs,
+    muteSignals: silence.muteSignals,
     observedSignals: silence.observedSignals,
     heldRenewals: silence.renewalCount,
     maxRenewalGapMs: silence.maxRenewalGapMs,

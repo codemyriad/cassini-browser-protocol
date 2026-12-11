@@ -460,3 +460,69 @@ test('observeSilenceWithdrawal rejects withdrawal without a held renewal, wrong 
     assert.equal(listeners.size, 0);
   }
 });
+
+test('observeSilenceWithdrawal never counts signals from while peers were still being muted', async () => {
+  // Reproduces the review case: active while the four mutes run, then unknown right
+  // after the last mute. Those active signals came while some peers still sent audio,
+  // so they are not held renewals and the gate must fail with silence_not_held.
+  const clock = makeFakeClock(110000);
+  const events = [makeSignal(1)];
+  const muteStartIndex = events.length;
+  events.push(makeSignal(2), {type: 'meetings', meetings: []}, makeSignal(3));
+  const listeners = new Set();
+  const emit = emitter(events, listeners);
+  const promise = startSilenceGate(clock, events, listeners, {muteStartIndex});
+  clock.advance(200);
+  emit(makeSignal(4, {state: 'unknown', reason: 'unverified', callGen: null}));
+  await assert.rejects(promise, error => {
+    assert.equal(error.recoveryCode, 'silence_not_held');
+    const div = classifyFailure(error, {phase: 'sustainedSilence', tMs: 200});
+    assert.equal(div.details.renewalCount, 0);
+    assert.equal(div.details.observedEvents, 1);
+    return true;
+  });
+  assert.equal(clock.activeTimerCount(), 0);
+  assert.equal(listeners.size, 0);
+
+  // The same mute-window signals followed by a real held renewal pass, and are reported apart.
+  const heldClock = makeFakeClock(120000);
+  const heldEvents = [makeSignal(1)];
+  heldEvents.push(makeSignal(2), makeSignal(3));
+  const heldListeners = new Set();
+  const heldEmit = emitter(heldEvents, heldListeners);
+  const held = startSilenceGate(heldClock, heldEvents, heldListeners, {muteStartIndex: 1});
+  let seq = 4;
+  for (let t = 1500; t <= 30000; t += 1500) {
+    heldClock.advance(1500);
+    heldEmit(makeSignal(seq++));
+  }
+  heldClock.advance(2000);
+  heldEmit(makeSignal(seq, {state: 'unknown', reason: 'unverified', callGen: null}));
+  const result = await held;
+  assert.equal(result.muteSignals, 2);
+  assert.equal(result.renewalCount, 20);
+  assert.equal(result.observedSignals, 21);
+  assert.equal(result.withdrawalMs, 32000);
+  assert.equal(heldClock.activeTimerCount(), 0);
+});
+
+test('observeSilenceWithdrawal rejects a withdrawal or a different call while peers were being muted', async () => {
+  const cases = [
+    ['unexpected_withdrawal', makeSignal(2, {state: 'unknown', reason: 'unverified'})],
+    ['generation_changed', makeSignal(2, {callGen: 'raw-call-other'})],
+    ['signal_missing_tab', makeSignal(2, {omitTab: true})],
+  ];
+  for (const [code, signal] of cases) {
+    const clock = makeFakeClock(130000);
+    const events = [makeSignal(1), signal];
+    const listeners = new Set();
+    const promise = startSilenceGate(clock, events, listeners, {muteStartIndex: 1});
+    await assert.rejects(promise, error => {
+      assert.equal(error.recoveryCode, code);
+      assert.equal(JSON.stringify(classifyFailure(error, {phase: 'sustainedSilence', tMs: 0})).includes('raw-'), false);
+      return true;
+    });
+    assert.equal(clock.activeTimerCount(), 0);
+    assert.equal(listeners.size, 0);
+  }
+});

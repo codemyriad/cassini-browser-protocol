@@ -344,15 +344,19 @@ export function observeActiveContinuity({
 // Event-driven gate for sustained remote silence (SPEC-CONTROL "Received-media hold",
 // extension 0.2.42+). After every remote peer mutes, the received-media hold keeps
 // renewing same-call active evidence for at most 30 s, then the producer withdraws to
-// unknown within its 5 s bound. This inspects every callSignals event published after
-// the mute (never a pre-silence signal) and resolves only on that fresh withdrawal:
-//   - at least one fresh, same-call active renewal must precede it (the hold held);
+// unknown within its 5 s bound. startIndex/silenceStartMs mark the silence boundary,
+// taken only once every remote peer is confirmed muted. Signals published while the
+// peers were still being muted (muteStartIndex..startIndex) must stay same-call active
+// but never count as held renewals: some peers were still sending then. The gate
+// inspects every callSignals event after the boundary and resolves only on a fresh withdrawal:
+//   - at least one same-call active renewal after the boundary must precede it (the hold held);
 //   - active renewals may never stall longer than renewalDeadlineMs;
 //   - the withdrawal is state=unknown, reason=unverified, on the same document;
 //   - it must arrive within withdrawalDeadlineMs of the mute.
 // Both bounds are failure-only timers; the gate never waits a fixed duration.
 export function observeSilenceWithdrawal({
   events,
+  muteStartIndex,
   startIndex,
   subscribe,
   targetTabId,
@@ -374,6 +378,7 @@ export function observeSilenceWithdrawal({
     let withdrawalTimer = null;
     let unsubscribe = () => {};
 
+    let muteSignals = 0;
     let observedSignals = 0;
     let renewalCount = 0;
     let lastRenewalAt = silenceStartMs;
@@ -404,6 +409,38 @@ export function observeSilenceWithdrawal({
           silenceElapsedMs: silenceElapsed(current),
         }));
       }, renewalDeadlineMs);
+    }
+
+    // Signals from while the peers were being muted: the call must still be the same
+    // active call, but they prove nothing about the hold.
+    function checkMuteWindow() {
+      for (let index = muteStartIndex ?? startIndex; index < startIndex; index++) {
+        const event = events[index];
+        if (!event || event.type !== 'callSignals') continue;
+        muteSignals++;
+        const tab = event.tabs?.find(t => t.tabId === targetTabId);
+        const base = {silenceElapsedMs: 0, observedEvents: muteSignals, renewalCount: 0, sequence: event.sequence};
+        if (!tab) {
+          finish(null, new RecoveryError('signal_missing_tab', {...base, tabCount: event.tabs?.length ?? 0}));
+          return false;
+        }
+        const state = tab.callEvidence?.state ?? null;
+        if (state !== 'active') {
+          finish(null, new RecoveryError('unexpected_withdrawal', {...base, state, reason: tab.callEvidence?.reason ?? null}));
+          return false;
+        }
+        if (tab.documentGeneration !== expectedDocGen || tab.callEvidence?.callGeneration !== expectedCallGen) {
+          finish(null, new RecoveryError('generation_changed', {
+            ...base,
+            docAlias: alias('doc', tab.documentGeneration),
+            expectedDocAlias: alias('doc', expectedDocGen),
+            callAlias: alias('call', tab.callEvidence?.callGeneration),
+            expectedCallAlias: alias('call', expectedCallGen),
+          }));
+          return false;
+        }
+      }
+      return true;
     }
 
     function processPending() {
@@ -454,6 +491,7 @@ export function observeSilenceWithdrawal({
         }
         finish({
           withdrawalMs: silenceElapsed(current),
+          muteSignals,
           observedSignals,
           renewalCount,
           maxRenewalGapMs,
@@ -464,6 +502,7 @@ export function observeSilenceWithdrawal({
       }
     }
 
+    if (!checkMuteWindow()) return;
     unsubscribe = subscribe(processPending);
     armRenewalDeadline();
     withdrawalTimer = setTimer(() => {
