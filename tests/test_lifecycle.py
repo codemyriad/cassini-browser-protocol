@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import unittest
+import unittest.mock
 from jsonschema import Draft202012Validator
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,12 +36,17 @@ class LifecycleVectorTests(unittest.TestCase):
         self.assertEqual(set(case['kind'] for case in CASES.values()), set(runner.CHECKS))
         self.assertEqual((CASES['convergence']['seconds'], CASES['convergence']['maxAdmissions']), (60, 2))
         self.assertEqual(set(runner.VECTORS['clientKinds']),
-                         {'watcher', 'native-host', 'settings', 'setup', 'audio-proxy', 'self-update'})
+                         {'watcher', 'control-host', 'audio-host', 'settings', 'setup', 'audio-proxy', 'self-update'})
         for case in CASES.values():
             self.assertEqual(len(set(case['identities'])), 2, case['name'])
             self.assertEqual(set(case['protocols']), set(case['identities']), case['name'])
         pairs = runner.rotation(CASES['convergence']['identities'])
         self.assertEqual(len(set(pairs)), len(runner.VECTORS['clientKinds']) * 2)
+        # The control and audio native hosts are distinct client paths (SPEC-CONTROL.md), as in
+        # host-lifecycle-vectors.json; neither may stand in for the other.
+        host = json.loads((ROOT / 'conformance/control/host-lifecycle-vectors.json').read_text())
+        self.assertEqual(len(host['convergence']['clients']), len(runner.VECTORS['clientKinds']))
+        self.assertEqual(runner.BUDGET_SUFFIX, budget.SUFFIX)
         mismatch = CASES['protocol-mismatch']['protocols']
         self.assertNotEqual(*mismatch.values())
 
@@ -68,13 +74,31 @@ class LifecycleRunnerTests(unittest.TestCase):
     def test_each_broken_rule_fails_its_case(self):
         # retire-watcher: one kind churns, so every kind must meet the other installation's service.
         # retire-from-a: one installation churns, so each installation's service must be the incumbent once.
+        # retire-audio-host: only the audio native host churns, so it must be exercised on its own.
         # slow-takeover: the challenger acts after any fixed window, so its election result must be awaited.
+        # charge-before-election: the loser logs no admission, so the persistent record must be compared.
         for mutant, name in [('retire', 'convergence'), ('retire-watcher', 'convergence'),
-                             ('retire-from-a', 'convergence'), ('takeover', 'incumbent-wins'),
-                             ('slow-takeover', 'incumbent-wins'), ('replace-on-mismatch', 'protocol-mismatch'),
-                             ('no-budget', 'budget')]:
+                             ('retire-from-a', 'convergence'), ('retire-audio-host', 'convergence'),
+                             ('retire-audio-host', 'incumbent-wins'), ('takeover', 'incumbent-wins'),
+                             ('slow-takeover', 'incumbent-wins'), ('charge-before-election', 'incumbent-wins'),
+                             ('replace-on-mismatch', 'protocol-mismatch'), ('no-budget', 'budget')]:
             with self.subTest(mutant=mutant):
                 self.assertFalse(quiet(FIXTURE, CASES[name], SHORT, env={'CASSINI_LIFECYCLE_FIXTURE_MUTANT': mutant}))
+
+    def test_audio_host_mutant_needs_its_own_kind(self):
+        # With a single native-host kind standing in for both hosts, a launcher that only
+        # exercises the control host passes while the audio host retires another installation's service.
+        kinds = [kind for kind in runner.VECTORS['clientKinds'] if kind != 'audio-host']
+        with unittest.mock.patch.dict(runner.VECTORS, clientKinds=kinds):
+            self.assertTrue(quiet(FIXTURE, CASES['convergence'], SHORT,
+                                  env={'CASSINI_LIFECYCLE_FIXTURE_MUTANT': 'retire-audio-host'}))
+
+    def test_charge_before_election_passes_every_logged_check(self):
+        # The mutant's losing start writes no `admitted` line, so only the persistent record
+        # exposes it: with the record check removed, the incumbent case would pass.
+        with unittest.mock.patch.object(runner.Case, 'charged', lambda self: None):
+            self.assertTrue(quiet(FIXTURE, CASES['incumbent-wins'], SHORT,
+                                  env={'CASSINI_LIFECYCLE_FIXTURE_MUTANT': 'charge-before-election'}))
 
 
 if __name__ == '__main__':

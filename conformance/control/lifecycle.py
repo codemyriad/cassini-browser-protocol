@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = json.loads((ROOT / 'schemas/control-lifecycle.schema.json').read_text())
 VECTORS = json.loads(Path(__file__).with_name('lifecycle-vectors.json').read_text())
 CLIENT_BOUND = 10.0   # failure-only bound on one launcher command
+BUDGET_SUFFIX = '.start-budget.json'   # the record next to the endpoint (SPEC-CONTROL.md)
 
 
 def validator(name):
@@ -94,6 +95,17 @@ class Case:
         """Explicit user quit; the command returns once the service has ended itself."""
         self.launch(identity, 'quit')
 
+    def charged(self):
+        """The persistent start budget's charges: the endpoint-derived record's admissions and
+        pending start, or None while no start has written it. Read, never written."""
+        try:
+            record = json.loads((Path(self.base['CASSINI_CONTROL_SOCKET'] + BUDGET_SUFFIX)).read_bytes())
+        except FileNotFoundError:
+            return None
+        assert isinstance(record, dict) and 'admissionsMs' in record and 'pending' in record, \
+            'the start budget record has no admissionsMs or pending'
+        return record['admissionsMs'], record['pending']
+
     def admissions(self):
         return [record for record in self.starts() if record['type'] == 'admitted']
 
@@ -136,8 +148,8 @@ def convergence(run, case, seconds):
             result = run.client(identity, kind)
             assert result['outcome'] == 'connected', f'{kind} client: {result["outcome"]}'
             status = run.probe()
-            assert status, f'a {kind} client closed the running service'
-            assert status['instance'] == incumbent['instance'], f'a {kind} client replaced the running service'
+            assert status, f'the {kind} client closed the running service'
+            assert status['instance'] == incumbent['instance'], f'the {kind} client replaced the running service'
             assert len(run.admissions()) <= case['maxAdmissions'], f'more than {case["maxAdmissions"]} admitted starts'
 
 
@@ -147,7 +159,7 @@ def incumbent(run, case, seconds):
     assert run.client(a, 'watcher')['outcome'] == 'connected'
     first = run.probe()
     assert first, 'no service answers after a connected client'
-    before, admitted = len(run.starts()), len(run.admissions())
+    before, admitted, charged = len(run.starts()), len(run.admissions()), run.charged()
     second = run.spawn(b, 'service')
     try:
         second.wait(timeout=seconds)
@@ -159,11 +171,15 @@ def incumbent(run, case, seconds):
             second.wait()
     starts = run.starts()
     assert len(starts) == before + 1 and starts[-1]['identity'] == b, 'the second service start never logged its start'
-    assert len(run.admissions()) == admitted, 'a second service start charged the start budget before losing its election'
+    assert len(run.admissions()) == admitted, 'a second service start logged an admission after losing its election'
+    assert run.charged() == charged, 'a second service start charged the persistent start budget before losing its election'
     status = run.probe()
     assert status and status['instance'] == first['instance'], 'a second service start took the endpoint'
-    assert run.client(b, 'native-host')['outcome'] == 'connected'
-    assert run.probe()['instance'] == first['instance'], 'a client replaced the incumbent'
+    for kind in VECTORS['clientKinds']:
+        result = run.client(b, kind)
+        assert result['outcome'] == 'connected', f'{kind} client: {result["outcome"]}'
+        status = run.probe()
+        assert status and status['instance'] == first['instance'], f'the {kind} client replaced the incumbent'
     assert len(run.admissions()) <= case['maxAdmissions'], f'more than {case["maxAdmissions"]} admitted starts'
 
 
@@ -179,7 +195,7 @@ def mismatch(run, case, seconds):
         result = run.client(b, kind)
         assert result['outcome'] == 'incompatible', f'{kind} client of another protocol: {result["outcome"]}'
         status = run.probe()
-        assert status and status['instance'] == first['instance'], f'a {kind} client of another protocol replaced the service'
+        assert status and status['instance'] == first['instance'], f'the {kind} client of another protocol replaced the service'
         assert len(run.admissions()) <= case['maxAdmissions'], f'more than {case["maxAdmissions"]} admitted starts'
 
 

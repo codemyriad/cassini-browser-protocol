@@ -159,8 +159,9 @@ adapts the host's own mechanism to four commands:
   an admitted service then crashes before listening without recording an end. When a
   service already runs, the command returns once its election is decided. A start that
   has not returned within the case's bound fails.
-- `LAUNCHER client KIND` acts as the client KIND (`watcher`, `native-host`, `settings`,
-  `setup`, `audio-proxy`, `self-update`): it connects, starting a service if none answers,
+- `LAUNCHER client KIND` acts as the client KIND (`watcher`, `control-host`, `audio-host`,
+  `settings`, `setup`, `audio-proxy`, `self-update`; the control and audio native hosts are
+  separate kinds, so each is exercised on its own): it connects, starting a service if none answers,
   and prints one line: `connected`, `incompatible`, `held` (the start budget refused the
   start) or `unavailable`.
 - `LAUNCHER status` prints the running service's status line and nothing while none
@@ -180,8 +181,10 @@ commands returning, each with a failure-only bound. The cases are:
   (at most 2 in all), and the round's first service answers every probe, so no client
   closed or replaced it, whichever installation owns the service.
 - **Incumbent wins:** a second `service` start while one listens logs its start, loses its
-  election without charging the budget and returns within 5 s; the incumbent keeps
-  answering and serves the second installation's client.
+  election without charging the budget and returns within 5 s. The runner reads the
+  endpoint-derived budget record before and after it: its `admissionsMs` and `pending` must
+  be unchanged, whether or not the start logged `admitted`. The incumbent keeps answering
+  and serves every client kind of the second installation.
 - **Protocol mismatch:** a client of another protocol reports `incompatible`, and the
   service keeps running.
 - **Budget:** with a service that crashes after admission, clients of both installations
@@ -189,8 +192,9 @@ commands returning, each with a failure-only bound. The cases are:
 
 `conformance/control/lifecycle-fixture.py` is a reference launcher using the Linux
 mechanism and `service_budget.py`; `tests/test_lifecycle.py` checks that it passes and
-that a launcher breaking any one rule, including only from one client kind, only from one
-installation, or only after a delay, fails its case. `tests/test_lifecycle_portable.py`
+that a launcher breaking any one rule, including only from one client kind (the watcher,
+or only the audio host), only from one installation, only after a delay, or by charging the
+budget before the election, fails its case. `tests/test_lifecycle_portable.py`
 drives a launcher built on `multiprocessing.connection` (a named pipe on Windows) on Linux
 and Windows to show the runner itself is portable. GNOME is the first product host to pass
 these vectors; the macOS and Windows hosts must pass the same ones before they ship.

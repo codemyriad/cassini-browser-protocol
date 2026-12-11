@@ -18,7 +18,9 @@ see fail: `retire` (a client replaces a service of another installation), `retir
 (only the watcher does), `retire-from-a` (only installation-a's clients do), `takeover` (a
 second service unlinks and rebinds the endpoint), `slow-takeover` (it does so after a delay,
 before any election), `replace-on-mismatch` (a client replaces a service of another protocol)
-or `no-budget` (a service ignores a refusal by the start budget).
+`retire-audio-host` (only the native audio host does), `charge-before-election` (a service
+charges the start budget before its election, so a losing start consumes it too) or
+`no-budget` (a service ignores a refusal by the start budget).
 """
 import fcntl
 import json
@@ -75,6 +77,10 @@ def tell(line):
 def service():
     log('start')
     lock = open(DIRECTORY / 'service.lock', 'a')
+    record = service_budget.path_for(ENDPOINT)
+    began = now_ms()
+    if MUTANT == 'charge-before-election':
+        early = service_budget.admit(record, began)   # wrong: a start that loses below has consumed the budget
     if MUTANT == 'slow-takeover':
         time.sleep(0.5)
     if MUTANT not in ('takeover', 'slow-takeover'):
@@ -82,9 +88,7 @@ def service():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             sys.exit(0)   # the service already running wins
-    record = service_budget.path_for(ENDPOINT)
-    began = now_ms()
-    admitted, wait = service_budget.admit(record, began)
+    admitted, wait = early if MUTANT == 'charge-before-election' else service_budget.admit(record, began)
     if not admitted and MUTANT != 'no-budget':
         tell(json.dumps(dict(outcome='held', holdMs=wait)))
         return   # refused: exit cheaply, before any initialization
@@ -182,6 +186,7 @@ def retires(kind, status):
     return ((MUTANT == 'retire' and foreign)
             or (MUTANT == 'retire-watcher' and foreign and kind == 'watcher')
             or (MUTANT == 'retire-from-a' and foreign and IDENTITY == 'installation-a')
+            or (MUTANT == 'retire-audio-host' and foreign and kind == 'audio-host')
             or (MUTANT == 'replace-on-mismatch' and status.get('protocol') != PROTOCOL))
 
 

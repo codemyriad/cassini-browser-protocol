@@ -625,7 +625,9 @@ D-1405 host and broker lifecycle vectors (`conformance/control/lifecycle.py LAUN
 SPEC-CONTROL.md "Lifecycle conformance runner") start real service and client processes of
 two installation identities on a private socket and directory, never the user's running
 app. Pass conditions are counts and identities: the `start` and `admitted` lines in the
-start log, the service `instance` every probe sees, and each client's outcome. Clients
+start log, the endpoint-derived budget record's admissions and pending start around a
+losing start, the service `instance` every probe sees, and each client's outcome. The
+control and audio native hosts are separate client kinds. Clients
 rotate through every pair of client kind and installation, the whole rotation at least once
 however short the run, and convergence runs once with each installation owning the
 service. The 60 s and 45 s durations are how long the stimulus runs, not elapsed-time
@@ -637,11 +639,14 @@ it listens or is refused and which ends empty when it loses the election or cras
 blocks until the service process is gone (the reference launcher on the `flock` the service
 holds for life, the portable one on end-of-file of the quit connection after the service's
 `bye`). Each such wait has a bound that fails the command. `tests/test_lifecycle.py` runs
-short versions against the reference launcher and seven broken launchers (a client that
+short versions against the reference launcher and nine broken launchers (a client that
 retires another installation's service; one that does so only from the watcher; only
-installation A's clients doing so; a second start that takes the endpoint; one that takes
-it only after a delay; a client that replaces a service of another protocol; starts that
-ignore the budget), each of which must fail its own case, and checks the budget bound
+from the audio host; only installation A's clients doing so; a second start that takes the
+endpoint; one that takes it only after a delay; a start that charges the budget before its
+election, which logs no admission when it loses; a client that replaces a service of
+another protocol; starts that ignore the budget), each of which must fail its own case. It
+also shows the audio-host and early-charge launchers would pass with the audio host folded
+into another kind or with the record check removed, and checks the budget bound
 against `service_budget.py`; CI also runs the literal durations against the reference
 launcher. The runner opens no IPC and sends no Unix-only signal, and
 `tests/test_lifecycle_portable.py` drives a launcher built on `multiprocessing.connection`
