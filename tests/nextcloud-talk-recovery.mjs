@@ -224,7 +224,7 @@ const report = {
   extensionVersion: manifest.version,
   diagnosticOnly,
   incidentWindowMs,
-  silenceWithdrawalDeadlineMs,
+  silenceWindowMs,
   phases: {},
   cases: [],
   divergence: null,
