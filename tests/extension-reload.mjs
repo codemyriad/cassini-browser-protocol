@@ -64,6 +64,10 @@ try {
   await meeting.goto(url); await peer.goto(url+'peer');
   await meeting.evaluate(() => {
     window.fixtureDocument = crypto.randomUUID();
+    window.publicAudioPackets = 0;
+    addEventListener('message', ({data}) => {
+      if (data?.packet?.type === 'audio') publicAudioPackets++;
+    });
 
   });
   const pageErrors = []; meeting.on('pageerror', error => pageErrors.push(error.message));
@@ -161,6 +165,7 @@ try {
   const started = await popup.evaluate(() => chrome.runtime.sendMessage({target:'background',type:'start',mode:'tracks'}));
   assert.equal(started.recording, true, JSON.stringify(started));
   const audio = await receivedPCM(fresh, 'PCM after idle reload');
+  assert.equal(await meeting.evaluate(() => publicAudioPackets), 0, 'PCM must stay off the public window message bus');
   const pcm = Buffer.concat(audio.map(value => Buffer.from(value,'base64')));
   let power = 0;
   for (let i=0;i<pcm.length;i+=2) power += (pcm.readInt16LE(i)/32768)**2;

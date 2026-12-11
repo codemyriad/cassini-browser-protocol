@@ -1,17 +1,6 @@
 import {enableFixtureSite} from './support/enable-fixture-site.mjs';
-// Real Nextcloud Talk + signaling ongoing-call recovery regression (D-1363).
-// Drives the real Talk UI and shipped extension on a disposable local stack
-// (never a production room or real audio) with 1 local + 4 remote sources across:
-//   - passive/muted join (no false admission; manual Start available)
-//   - unmute -> verified active admission + recording start (no duplicate start)
-//   - sustained remote silence past the 30 s receive-hold window
-//   - remote speech return -> same-call recovery
-//   - local mute/unmute -> withdrawal and same-call recovery
-//   - control socket reconnect on the same document
-//   - >120 s ongoing incident window with continuous renewals
-//   - Stop -> manual recording still available without reload/rejoin
-//   - navigation to a different room -> no state borrowed across navigation
-// Records sanitized transitions only (no URLs, titles, names, raw IDs, paths or audio).
+// A muted observer joins four remote Talk participants. Check the same call ID
+// across silence, local mute and a control reconnect, then verify the saved tracks.
 import assert from 'node:assert/strict';
 import {createServer} from 'node:net';
 import {generateKeyPairSync,createHash} from 'node:crypto';
@@ -21,7 +10,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {joinNextcloudTalk,talkMediaState} from '../scenarios/nextcloud-talk.mjs';
 import {openPopupForTab,recheckPopup} from './support/popup-check.mjs';
-import {RecoveryError,classifyFailure,observeActiveContinuity} from './support/nextcloud-talk-recovery-helpers.mjs';
+import {RecoveryError,classifyFailure} from './support/nextcloud-talk-recovery-helpers.mjs';
 import {installRtcTopologyProbe,waitRtcTopology} from './rtc-topology-probe.mjs';
 
 const {chromium} = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -40,7 +29,6 @@ assert.notEqual(otherRoom.pathname, room.pathname, 'navigation check requires a 
 const artifactName = process.env.CASSINI_RECOVERY_ARTIFACT || 'nextcloud-talk-recovery.json';
 const incidentWindowMs = Number(process.env.CASSINI_INCIDENT_WINDOW_MS || 125000);
 const silenceWindowMs = Number(process.env.CASSINI_SILENCE_WINDOW_MS || 40000);
-const renewalDeadlineMs = Number(process.env.CASSINI_RENEWAL_DEADLINE_MS || 15000);
 const diagnosticOnly = process.env.CASSINI_RECOVERY_DIAGNOSTIC === '1';
 
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'cassini-nextcloud-recovery-'));
@@ -81,34 +69,11 @@ const controlListeners = new Set();
 const transitions = [];
 const pageErrors = [];
 let targetTabId = null;
-let lastSignalKey = null;
 let lastMeetingKey = null;
-let lastActiveAt = null;
-let maxActiveGapMs = 0;
-let activeRenewals = 0;
-let withdrawalCount = 0;
 
 function recordTransition(kind, details) {
   transitions.push({tMs: elapsed(), phase, kind, ...details});
   if (transitions.length > 600) transitions.shift();
-}
-
-function summarizeSignal(event) {
-  const tab = targetTabId == null
-    ? event.tabs?.find(t => t.remoteAudio === 'separated') || event.tabs?.[0]
-    : event.tabs?.find(t => t.tabId === targetTabId);
-  if (!tab) return {present: false, tabCount: event.tabs?.length ?? 0};
-  return {
-    present: true,
-    sequence: event.sequence,
-    state: tab.callEvidence?.state ?? null,
-    reason: tab.callEvidence?.reason ?? null,
-    remoteAudio: tab.remoteAudio ?? null,
-    adapterVersion: tab.callEvidence?.adapter?.version ?? null,
-    doc: alias('doc', tab.documentGeneration),
-    srcDoc: alias('srcdoc', tab.sourceDocumentGeneration),
-    call: alias('call', tab.callEvidence?.callGeneration),
-  };
 }
 
 function summarizeMeeting(event) {
@@ -124,7 +89,7 @@ function summarizeMeeting(event) {
     pageState: row.pageState ?? null,
     doc: alias('doc', row.browserDocumentId),
     srcDoc: alias('srcdoc', row.documentGeneration),
-    call: alias('call', row.callGeneration),
+    call: alias('call', row.callId),
   };
 }
 
@@ -142,21 +107,8 @@ const server = createServer(peer => {
       msg._epoch = epoch;
       msg._at = elapsed();
       events.push(msg);
-      if (msg.type === 'callSignals') {
-        const s = summarizeSignal(msg);
-        if (s.state === 'active') {
-          activeRenewals++;
-          if (lastActiveAt !== null) maxActiveGapMs = Math.max(maxActiveGapMs, msg._at - lastActiveAt);
-          lastActiveAt = msg._at;
-        }
-        const key = JSON.stringify({...s, sequence: undefined});
-        if (key !== lastSignalKey) {
-          if (lastSignalKey && JSON.parse(lastSignalKey).state === 'active' && s.state !== 'active') {
-            withdrawalCount++;
-          }
-          lastSignalKey = key;
-          recordTransition('callSignals', s);
-        }
+      if (msg.type === 'callStarted' || msg.type === 'callEnded') {
+        recordTransition(msg.type, {call:alias('call',msg.callId), reason:msg.reason});
       } else if (msg.type === 'meetings') {
         const m = summarizeMeeting(msg);
         const key = JSON.stringify(m);
@@ -238,29 +190,6 @@ function controlEvent(check, waitKey, timeout = 30000) {
 const inventory = () => events.filter(e => e.type === 'meetings').at(-1)?.meetings || [];
 const sharedArgs = ['--autoplay-policy=no-user-gesture-required', '--disable-audio-output', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'];
 const userAgent = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36';
-
-async function readCollector(page) {
-  return page.evaluate(() => {
-    const v = globalThis.__cassiniCallEvidenceV1?.read?.();
-    if (!v) return null;
-    return {
-      version: v.version,
-      hookGeneration: v.hookGeneration,
-      revision: v.revision,
-      ageMs: Math.round(v.ageMs),
-      cohortQualified: v.cohortQualified,
-      sourceCount: v.sourceCount,
-      heard: v.heard,
-      receivedPeers: v.receivedPeers,
-      capturedSendingPeers: v.capturedSendingPeers,
-      samePeerCount: v.samePeerCount,
-      unverifiedMicSenderObserved: v.unverifiedMicSenderObserved,
-      receivedVersion: v.receivedVersion,
-      sentVersion: v.sentVersion,
-      ended: v.ended,
-    };
-  });
-}
 
 async function setTalkMuted(page, muted) {
   const pattern = muted ? /^Mute(?: audio)?(?: \(.*\))?$/i : /^Unmute(?: audio)?(?: \(.*\))?$/i;
@@ -371,9 +300,18 @@ try {
       return m.tracks.filter(t=>t.kind==='remote').length>=4 && m.tracks.some(t=>t.kind==='local');
     } catch {return false;}
   },'captured_tracks_ready',30000);
-  await setTalkMuted(meeting,true);
+  async function recordedMs(kind) {
+    const saved = JSON.parse(await readFile(path.join(directory,'session.json'),'utf8'));
+    return Math.max(0,...saved.tracks.filter(t=>t.kind===kind).map(t=>1000*t.frames/t.sampleRate));
+  }
+  phase = 'remoteSilence';
   for(const remote of remotePages) await setTalkMuted(remote,true);
+  // The generated local microphone supplies silent PCM while all remote mics are muted.
+  const silenceTarget = await recordedMs('local') + silenceWindowMs;
+  await until(async ()=>(await recordedMs('local'))>=silenceTarget,'sustained_remote_silence',silenceWindowMs+30000);
+  await setTalkMuted(meeting,true);
   assert.equal((await configure()).callId,initialCallGen);
+  phase = 'reconnect';
   const previous = controlEpoch;
   control.destroy();
   await controlEvent(()=>controlEpoch>previous && events.some(e=>e._epoch===controlEpoch && e.type==='hello'),'reconnect');
@@ -381,7 +319,9 @@ try {
   for(const remote of remotePages) await setTalkMuted(remote,false);
   await setTalkMuted(meeting,false);
   assert.equal((await configure()).callId,initialCallGen);
-  // Phase 7: Stop recording and verify saved tracks + manual Start availability without reload.
+  phase = 'continuedRecording';
+  await until(async ()=>(await recordedMs('remote'))>=incidentWindowMs,'continued_remote_audio',incidentWindowMs+30000);
+  // Stop recording and verify saved tracks + manual Start availability without reload.
   phase = 'manualAfterStop';
   const stopId = 'recovery-stop-1';
   control.write(JSON.stringify({type: 'command', requestId: stopId, action: 'stop', tabId: targetTabId, independent: true, reason: 'user'}) + '\n');
@@ -410,9 +350,11 @@ try {
   await leaveButton.click();
   await leaveButton.waitFor({state: 'hidden', timeout: 15000});
   await controlEvent(()=>events.find(e=>e.type==='callEnded'&&e.callId===initialCallGen),'leave_ends_call',15000);
+  await joinNextcloudTalk(meeting,{url:otherCallURL,name:'Cassini observer',muted:true});
+  assert.equal((await inspectPopup(popup)).status, 'No call in progress');
   assert.deepEqual(pageErrors, []);
   success = true;
-  console.log(`PASS Nextcloud Talk ongoing-call recovery (${manifest.version}, ${Math.round((Date.now() - callStartMs) / 1000)} s call, ${activeRenewals} renewals)`);
+  console.log(`PASS Nextcloud Talk ongoing-call recovery (${manifest.version}, ${Math.round((Date.now() - callStartMs) / 1000)} s call)`);
 } catch (error) {
   report.divergence = classifyFailure(error, {phase, tMs: elapsed()});
   if (!diagnosticOnly) throw error;
@@ -420,12 +362,8 @@ try {
 } finally {
   report.summary = {
     success,
-    activeRenewals,
-    maxActiveGapMs,
-    withdrawalCount,
     controlEpochs: controlEpoch,
     pageErrorCount: pageErrors.length,
-    finalCollector: meeting && !meeting.isClosed() ? await readCollector(meeting).catch(() => null) : null,
   };
   report.transitions = transitions;
   await writeFile(path.join(root, 'artifacts', artifactName), JSON.stringify(report, null, 2));
