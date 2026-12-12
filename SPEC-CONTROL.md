@@ -602,6 +602,88 @@ expectations for both apps, checked by an independent fixture oracle. It is not
 production policy code. Each app must additionally test its actual writer and
 fallback/restore device failures.
 
+## Whole-tab service capture (D-1417; extension 0.2.47)
+
+The popup's **Record the whole tab instead** can run as an independent capture
+(`independent: true`), so the native host hands it to the app's browser service like
+an app-started recording, and the app can show its live level and "The others"
+spectrogram (`kind: "tab"`).
+
+**Opt-in.** Hello lists the control capability `whole-tab-service-v1`. An app that
+implements the admission rule below opts in on each connection with `configure`, alone
+or beside its other capabilities (for example
+`{"type":"configure","capabilities":["calls-v2","whole-tab-service-v1"]}`); `configured`
+echoes it when supported. It is additive: unlike `calls-v2` and the D74/D80.3 pair, which
+exclude each other, it joins either. Reconnect starts unconfigured, as for every
+`configure` capability. The extension makes the popup's whole-tab Start independent
+**only** while a control connection is open and has configured `whole-tab-service-v1`.
+Otherwise (Cassini closed, an older app, or an app that did not opt in) it stays the
+direct native capture of earlier releases: no `independent`, `mode`, `microphone`,
+`captureLocal`, `captureId` or `timelineOriginMs`, so a standalone native host still
+records it to the Library and an older broker is never handed a Start it would refuse.
+
+**Native start.** An independent whole-tab start carries `independent: true`,
+`mode: "tab"`, `microphone: false`, `captureLocal: false`, its own `captureId` and
+`timelineOriginMs`, and **no `requestId`**: it is the person's own browser click, not an
+answer to a host ask. Every independent native start carries `mode` (`"tracks"` or
+`"tab"`), and every `sessions` status entry carries the same `mode`; absent means
+`"tracks"` (older extensions). Resume packets never carry `mode`. A whole-tab capture is
+still exclusive in the extension: the worker refuses it while any other recording or start
+is pending, and refuses any non-independent start while it runs, because it owns the single
+offscreen document. An independent separate-tracks capture of another tab may run beside it.
+
+**Broker admission.** "Native Start request binding" below requires a broker to refuse an
+independent start whose `requestId` matches no pending host ask. An app that configured
+`whole-tab-service-v1` MUST instead admit an independent native start with `mode: "tab"` and
+no `requestId` if and only if `microphone` is `false` and `captureLocal` is `false`. Such a
+start:
+
+- never claims, answers or retires a pending host ask (a pending automatic or manual ask for
+  the same tab stays pending and is matched only by its own `requestId`);
+- never opens a native microphone or any other local input;
+- is not evidence: it never starts, renews or authorizes an automatic recording;
+- accepts only `kind: "tab"` tracks on its audio connection; a track of any other kind is
+  refused with an `error` response (`code: "source"`), and the capture continues.
+
+An independent `mode: "tab"` start that carries a `requestId`, or a `microphone` or
+`captureLocal` that is not `false`, is refused before any input or output is reserved, as is a
+requestId-less independent start with `mode` `"tracks"` or absent (unchanged).
+`conformance/control/whole-tab-lifecycle-vectors.json` lists these as `admission` cases.
+
+**Lifecycle.** A whole-tab capture records a tab, not a call. Its page usually has no WebRTC
+(a video site), so its `meetings` row reports `sourceCount: 0`, `heard: false` for its whole
+life. The call lifecycle rules (D33 `CALL_END_GRACE`/`callEnded`, D52 `OTHERS_GONE_GRACE`,
+missing-page and transport-loss computer-sound `fallback`, `BROWSER_RETURN_GRACE`/`pageGone`,
+restore and `askResume`) MUST NOT apply to a session whose `mode` is `"tab"`. On a `calls-v2`
+connection the same holds for that section's App policy: the capture never adopts a call;
+`callStarted`/`callEnded` events and `meetings` snapshot reconciliation (a missing row, another
+call, no call) never stop it; there is no `RELOAD_GRACE_MS` hold; it is never a false start
+(`FALSE_START_MS`), never discarded automatically and shows no automatic-start notification.
+It still counts as an active recording: while it runs, GNOME's PipeWire fallback does not
+start ("nothing recording" is false). Its `pageState` is browser-owned: `navigating` from a
+top-frame commit until the browser reports the tab loaded, then `present` (no relay is needed),
+and a new capture starts from the tab's own load state. It ends only on:
+
+- the person's Stop (popup or app) or an app Stop (any reason);
+- the tab closing: the extension sends its own terminal Stop with `reason: "tabClosed"`
+  (not a `failureReason: "lost"` loss); an app that sees `pageState: "closed"` first
+  stops it as `tabClosed` after the ordinary two seconds;
+- the tab navigating to another address: the extension stops it with
+  `reason: "pageGone"`. The address is the tab's full URL, fragment included (a
+  hash-route change is navigation), compared on every browser URL update independently
+  of call identity. A reload of the identical address and an in-page call change keep
+  recording, since the tab capture survives them;
+- a capture failure the extension reports (`failureReason: "lost"`). The app
+  finalizes the recording and never starts a computer-sound fallback for it. A report from
+  the capture after its Stop began (the person's, the app's, navigation or a closed tab)
+  is the expected end of that Stop, never a loss, and never affects another recording.
+
+If the whole-tab capture's audio transport closes without a Stop, there is nothing
+to restore or resume (resume-capture-v1 is for separate tracks): the app stops it
+as `error`. `conformance/control/whole-tab-lifecycle-vectors.json` gives literal
+timed cases, checked by `conformance/check-call-lifecycle.py`; each app runs them
+with its own policy, alongside the call vectors.
+
 ## D52 multi-stream lifecycle (extension 0.2.6)
 
 The extension advertises multi-stream-v1 alongside its existing capabilities.
@@ -1224,7 +1306,7 @@ reload refusals, relay policy, wire version and capabilities are unchanged.
 
 The browser companion popup displays active-tab source readiness independently
 from the native app-control connection. The separate-track Start/Stop asks the app (see "Popup Start and Stop" below).
-The whole-tab fallback uses the direct capture RPC.
+The whole-tab fallback uses the direct capture RPC and, since 0.2.47, starts an independent service capture when the connected app configured `whole-tab-service-v1` (see "Whole-tab service capture").
 This is a presentation change, with no wire-version, capability, audio, or
 recording-policy change.
 
@@ -1396,7 +1478,9 @@ the control port, capture policy or admission. Only the extension's own popup pa
   bounded to 64 names of 200 code points inside the page world. They are shown only while the worker has meeting
   sources for the tab, are never evidence, and are never part of the copied diagnostics.
 - **Whole-tab fallback.** **Record the whole tab instead** is the person's own browser click, offered beside Start
-  and never during a capture. Its `start` message names the displayed `tabId`; its Stop names the displayed `tabId`
+  and never during a capture. Its `start` message names the displayed `tabId` (with an app that configured
+  `whole-tab-service-v1` the worker makes it an independent whole-tab capture with the microphone off,
+  see "Whole-tab service capture"); its Stop names the displayed `tabId`
   and `captureId` and is refused (`gone`) if that recording already ended or was replaced. It is disabled while any
   other recording runs, because the worker refuses a second one.
 - **Manual capture reaches every ready frame.** A child frame that reports no receivers still receives Start, so
@@ -1940,7 +2024,10 @@ Start must be refused without input/output allocation, even if a later explicit
 manual ask names the same call. Never join by callGeneration alone, reclassify an
 old automatic packet as the newer manual ask, or renew authorization from native
 arrival. Unknown/missing IDs cannot satisfy a pending host command; any separate
-explicit popup/manual route needs its own authorization. Native and control
+explicit popup/manual route needs its own authorization. The popup's whole-tab
+capture is such a route: an app that configured `whole-tab-service-v1` admits its
+requestId-less `mode: "tab"` start only under "Whole-tab service capture" (microphone
+and captureLocal false, never claiming a pending ask, tab tracks only). Native and control
 transport delivery may be reordered. The shared nativeStartCorrelation vectors
 in conformance/control/call-signals-vectors.json cover a later manual packet
 arriving before the retired automatic packet for the exact same call.
@@ -2257,7 +2344,8 @@ on each connection with `{"type":"configure","capabilities":["calls-v2"]}`; the
 extension answers `{"type":"configured","capabilities":["calls-v2"]}` (empty when
 unsupported). `calls-v2` is exclusive: it is never configured with
 `call-signals-v1`/`verified-auto-admission-v1`, and no `callSignals` snapshot is
-sent on its connection. Reconnect starts unconfigured.
+sent on its connection. `whole-tab-service-v1` may join it (see "Whole-tab service
+capture"); a session whose `mode` is `"tab"` is outside the App policy below. Reconnect starts unconfigured.
 
 `meetings` stays the one inventory. Its rows are the listed tabs (plus any
 recording tab), and on a `calls-v2` connection they add:

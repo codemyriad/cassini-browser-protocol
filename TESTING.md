@@ -74,6 +74,24 @@ their real writer boundary and read these same fixtures independently.
 
 D33 adds14 literal monotonic lifecycle vectors, checked by
 `python3 conformance/check-call-lifecycle.py` and adopted unchanged by both apps.
+D-1417 adds whole-tab lifecycle vectors (`conformance/control/whole-tab-lifecycle-vectors.json`,
+same checker): a `mode:"tab"` capture never stops for zero sources, a hang-up or a missing page,
+never falls back, and ends only on a closed tab or transport. `tests/test_whole_tab_lifecycle.py`
+shows the D33 and D52 call oracles fail them, and `extension/tests/whole-tab-service.test.cjs`
+checks the popup's whole-tab Start is independent with the microphone off only for an app that configured
+`whole-tab-service-v1` (otherwise, and with Cassini closed, it stays the direct native capture), and ends as
+`pageGone` (another address, a hash-route change, or either right after an in-page call change)
+or `tabClosed`, never as a loss, while an identical-address reload keeps recording. Closing the tab also ends the
+captured track in the offscreen document; the unit cases deliver that `ended` mid-drain, before `tabs.onRemoved` on a
+still-listed tab, and after the browser dropped the tab, and a still-open tab's ended track stays a loss.
+`tests/whole-tab-close.mjs` repeats the close with real Chromium tabCapture, the real offscreen document and the fixture
+writer, in the browser's own order and with `ended` forced first over CDP, and checks the native Stop is `tabClosed`
+with no `failureReason` and no failed tab source. The unit cases also return `pageState` to `present` on the browser's
+load completion after a reload of an unhooked page and at the next capture after a navigation, and keep a late offscreen
+error or ended track from ending a concurrent call recording or turning a draining Stop into a loss. The vectors'
+`admission` cases give the broker rule for the requestId-less `mode:"tab"` start (opt-in, microphone and captureLocal
+false, never claiming a pending ask, tab tracks only), checked by the same checker with mutants in
+`tests/test_whole_tab_lifecycle.py`. Neither proves an app's live spectrogram or timers.
 The actual loaded-extension independent-session test also reloads a live call,
 checks the original native connection/capture ID/folder and renewed PCM, closes
 another tab, and verifies explicit terminal reasons through the fixture writer.
