@@ -139,6 +139,77 @@ schema-valid, newer versions byte-for-byte untouched) after every attempt.
 `conformance/control/service_budget.py` is a stdlib reference of the record and
 its transitions, and `service-budget-fixture.py` is a reference launcher.
 
+### Lifecycle conformance runner (D-1405)
+
+`python3 conformance/control/lifecycle.py LAUNCHER` runs the convergence, election,
+mismatch and startup-crash rules above as live processes, from
+`conformance/control/lifecycle-vectors.json`; `schemas/control-lifecycle.schema.json`
+defines its lines. Each case gets its own 0700 directory: `CASSINI_CONTROL_SOCKET` is the
+endpoint inside it (so the start budget record is that path plus `.start-budget.json`)
+and `CASSINI_LIFECYCLE_DIR` is the directory (election lock, start log). The runner never
+uses or touches the user's running app, socket, budget or Library. It opens no IPC and
+sends no signal itself while a case passes, so the same runner drives Linux, macOS and
+Windows hosts (a launcher ending in `.py` runs under the runner's Python). The launcher
+adapts the host's own mechanism to four commands:
+
+- `LAUNCHER service` is the service entry point. Its first action, before the election,
+  appends `{"type":"start","identity":…,"pid":…}` to `$CASSINI_LIFECYCLE_DIR/starts.ndjson`.
+  After it wins the election and the start budget admits it, and before initialization, it
+  appends the same line with `"type":"admitted"`. With `CASSINI_LIFECYCLE_FAIL_AT_START=1`
+  an admitted service then crashes before listening without recording an end. When a
+  service already runs, the command returns once its election is decided. A start that
+  has not returned within the case's bound fails.
+- `LAUNCHER client KIND` acts as the client KIND (`watcher`, `control-host`, `audio-host`,
+  `settings`, `setup`, `audio-proxy`, `self-update`; the control and audio native hosts are
+  separate kinds, so each is exercised on its own): it connects, starting a service if none answers,
+  and prints one line: `connected`, `incompatible`, `held` (the start budget refused the
+  start; it carries `holdMs`) or `unavailable`.
+- `LAUNCHER status` prints the running service's status line and nothing while none
+  answers; it never starts, stops or replaces anything. The line carries the service's
+  protocol, identity, pid and an opaque `instance` that changes on every start.
+- `LAUNCHER quit` is an explicit user quit; it returns once the service has ended itself,
+  and exits 0 (also when no service runs).
+
+`CASSINI_LIFECYCLE_IDENTITY` names one of two distinct installations and
+`CASSINI_LIFECYCLE_PROTOCOL` the integer it speaks. Clients rotate through every pair of
+client kind and installation, so every kind of each installation meets a service it did not
+start; the full rotation runs at least once whatever the duration. Waits are on these
+commands returning, each with a failure-only bound. Every case that passes ends with
+installation A's `quit`: it must exit 0 within its bound, and afterwards `status` must print
+nothing. A quit that fails, hangs or stops nothing fails the case. Only a case that has
+already failed gets best-effort termination: another quit, then killing the pids its
+`status` lines reported. The cases are:
+
+- **Convergence:** two rounds of 30 s. Installation A's watcher starts the service, then,
+  after an explicit quit, installation B's does. In each round every kind of both
+  installations connects and is followed by a status probe: one admitted start per round
+  (at most 2 in all), and the round's first service answers every probe, so no client
+  closed or replaced it, whichever installation owns the service.
+- **Incumbent wins:** a second `service` start while one listens logs its start, loses its
+  election without charging the budget and returns within 5 s. The runner reads the
+  endpoint-derived budget record before and after it: its `admissionsMs` and `pending` must
+  be unchanged, whether or not the start logged `admitted`. The incumbent keeps answering
+  and serves every client kind of the second installation.
+- **Protocol mismatch:** a client of another protocol reports `incompatible`, and the
+  service keeps running.
+- **Budget:** with a service that crashes after admission, clients of both installations
+  ask for 45 s. The first 3 clients each report `unavailable` and add exactly one `admitted`
+  line: their start was admitted and crashed. Every later client reports `held` with a
+  positive `holdMs` and adds no `admitted` line. Each time, the endpoint-derived budget
+  record must be valid, hold exactly the 3 admissions, and still refuse a start. A `held`
+  before 3 admitted crashes fails, and so does a `held` with no record behind it.
+
+`conformance/control/lifecycle-fixture.py` is a reference launcher using the Linux
+mechanism and `service_budget.py`; `tests/test_lifecycle.py` checks that it passes and
+that a launcher breaking any one rule, including only from one client kind (the watcher,
+or only the audio host), only from one installation, only after a delay, or by charging the
+budget before the election, fails its case. The same holds for a launcher whose client
+reports `held` without ever starting a service, whose service is refused before the budget
+is spent or keeps its budget elsewhere, and whose quit fails, hangs or stops nothing. `tests/test_lifecycle_portable.py`
+drives a launcher built on `multiprocessing.connection` (a named pipe on Windows) on Linux
+and Windows to show the runner itself is portable. GNOME is the first product host to pass
+these vectors; the macOS and Windows hosts must pass the same ones before they ship.
+
 ## Messages
 
 Extension → host, immediately on each connection, in this order:
