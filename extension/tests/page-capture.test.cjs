@@ -40,17 +40,36 @@ test('equal labels have different identities; a receiver replacement retains its
  assert.equal(f.captures[2].sourceTrackId,first.sourceTrackId);assert.notEqual(f.captures[2].id,first.id);
  assert.equal(f.captures[1].stopped,false,'the other participant continues');
 }));
-test('renegotiated receiver needs fresh packets even if the old counter was positive',()=>fixture(async f=>{
- const slot=f.remote();
- await f.startReceiving([slot]);
- const first=f.captures[0];
+test('four admitted receivers keep their spans across twenty renegotiations, including a silent receiver',()=>fixture(async f=>{
+ const slots=['A','B','C','D'].map(label=>f.remote(label));
+ await f.startReceiving(slots,'renegotiation',{sourceOutcomes:true});
+ for(let round=0;round<20;round++){
+  await f.peer.setRemoteDescription({});
+  await f.scan();
+  for(const slot of slots.slice(1))slot.packets++;
+  await f.scan();
+ }
+ assert.deepEqual(f.captures.map(c=>[c.label,c.stopped]),slots.map(s=>['remote: '+s.receiver.track.label,false]));
+ assert.equal(f.messages.filter(m=>m.packet?.type==='track').length,4);
+ assert.equal(f.messages.some(m=>m.type==='warning'),false);
+}));
+
+test('renegotiation resets pending baselines and a closed span needs fresh packets to reopen',()=>fixture(async f=>{
+ const admitted=f.remote('A'),pending=f.remote('B');
+ await f.startReceiving([admitted]);
+ pending.packets++;
+ admitted.currentDirection='inactive';
  await f.peer.setRemoteDescription({});
- await f.scan();await f.scan();
- assert.equal(first.stopped,true);
+ await f.scan();
+ assert.equal(f.captures[0].stopped,true);
+ admitted.currentDirection='recvonly';
+ admitted.packets++;
+ await f.scan();
  assert.equal(f.captures.length,1);
- slot.packets++;await f.scan();
- assert.equal(f.captures.length,2);
- assert.equal(f.captures[1].sourceTrackId,first.sourceTrackId);
+ pending.packets++;admitted.packets++;
+ await f.scan();
+ assert.deepEqual(f.captures.map(c=>c.label),['remote: A','remote: A','remote: B']);
+ assert.equal(f.captures[1].sourceTrackId,f.captures[0].sourceTrackId);
 }));
 
 test('sender replace/mute/restore keeps one source key without overlapping spans',()=>fixture(async f=>{

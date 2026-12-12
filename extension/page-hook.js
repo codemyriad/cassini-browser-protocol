@@ -517,7 +517,21 @@
       remember(this);
       if (name === "setRemoteDescription" || name === "setLocalDescription")
         result?.then(() => {
-          if (name === "setRemoteDescription") active?.receiverEvidence.delete(this);
+          if (name === "setRemoteDescription") {
+            const evidence = active?.receiverEvidence.get(this);
+            if (evidence) {
+              const retained = new Map();
+              for (const slot of getTransceivers(this)) {
+                const receiver = slot.receiver;
+                const entry = evidence.get(receiver);
+                if (entry?.proven && entry.track === receiver.track &&
+                    active.tracks.has(entry.track) && receiving(this, slot))
+                  retained.set(receiver, entry);
+              }
+              // A pending stats read can only update its old, discarded baseline.
+              active.receiverEvidence.set(this, retained);
+            }
+          }
           discover();
         }, () => {});
       return result;
