@@ -411,9 +411,9 @@ function status(session = firstSession()) {
 // status() unchanged for omitted-ID callers and native control consumers.
 function popupTabStatus(tabId) {
   const session = sessions.get(tabId);
-  const pending = pendingStartFor(tabId);
-  const starting = pending || (!!session && !session.ready);
-  const value = session ? status(session) : {tabId, path:null, tracks:0, stopping:false, failedSources:[],
+  const pending = pendingStartRequest(tabId);
+  const starting = !!pending || (!!session && !session.ready);
+  const value = session ? status(session) : {tabId, path:null, tracks:0, mode:pending?.mode, stopping:pending?.timer != null || !!pending?.cancelled, failedSources:[],
     message:starting ? "Preparing browser capture." : "No browser capture is active for this tab."};
   const request = popupRecordRequest(tabId);
   return {...value, tabId, starting, audioBlocked:!!session?.blockedAudioSources?.size, recording:!!session?.ready && !starting, appRecording:appControl.recordAvailability(),
@@ -455,7 +455,9 @@ function popupRecordRequest(tabId) {
   }
   if (request.state === "pending") return request;
   const session = sessions.get(tabId);
-  const reflected = request.action === "start" ? !!session || pendingStartFor(tabId) : !session || session.stopping;
+  const pending = pendingStartRequest(tabId);
+  const reflected = request.action === "start" ? !!session || !!pending :
+    session ? session.stopping : !pending || pending.cancelled || pending.timer != null;
   if (reflected || Date.now() >= request.until) { clearRecordRequest(tabId); return null; }
   return request;
 }
@@ -560,13 +562,22 @@ function armStartDeadline(request, reason, cancelNow = true) {
     notifyControl();
   };
   if (cancelNow) cancel();
-  if (request.timer == null) request.timer = sessionTimers.later(() => {
-    cancel();
-    request.expireStart();
-  }, STOP_DEADLINE_MS);
+  if (request.timer == null) {
+    request.timer = sessionTimers.later(() => {
+      cancel();
+      request.expireStart();
+    }, STOP_DEADLINE_MS);
+    if (!cancelNow) notifyPopups();
+  }
 }
 async function stop(session = firstSession(), reason = "user") {
-  if (!session) { for (const request of pendingStarts.values()) armStartDeadline(request, reason); return; }
+  if (!session) {
+    await Promise.all([...pendingStarts.values()].map(request => {
+      armStartDeadline(request, reason);
+      return request.settled;
+    }));
+    return;
+  }
   if (session.stopPromise) return session.stopPromise;
   if (session.closedWatchdog != null) { sessionTimers.cancel(session.closedWatchdog); session.closedWatchdog = null; }
   session.stopping = true;
@@ -635,19 +646,24 @@ async function start(mode, tabId = null, options = {}) {
   const exclusive = !options.independent || mode === "tab";
   if ((exclusive && (sessions.size || pendingStarts.size)) || sessions.has(tabId) || pendingStarts.has(tabId)) throw refused("A recording is already running. Stop it before starting another.", "busy");
   if (!["tracks", "tab"].includes(mode)) throw refused("Unknown recording mode.", "invalid");
-  const request = { cancelled: false, resumeCapture: options.resumeCapture };
+  const request = { mode, cancelled: false, resumeCapture: options.resumeCapture };
   const key = tabId ?? Symbol();
   if (sessions.size + pendingStarts.size >= 100) throw refused("Cassini has received too many commands. Reconnect and try again.", "limit");
   request.stopDeadline = new Promise((_, reject) => {
     request.expireStart = () => reject(new Error("Recording could not start."));
   });
+  let release;
+  request.settled = new Promise(resolve => { release = resolve; });
   pendingStarts.set(key, request);
-  if (options.resumeIntent?.stopCommand) cancelPendingStart(options.resumeIntent.stopCommand);
+  for (const entry of options.resumeIntent?.stopEntries ?? []) {
+    if (cancelPendingStart(entry.command)) entry.intent.cancelledStart = true;
+  }
   try {
     let tab;
     if (tabId !== null) {
       if (!validTabId(tabId)) throw refused("Choose a meeting to record.", "invalid");
       tab = await Promise.race([chrome.tabs.get(tabId).catch(() => {
+        if (request.cancelled && pageState(tabId) !== "closed") throw new Error("Recording could not start.");
         throw refused("That meeting is no longer available.", "gone");
       }), request.stopDeadline]);
     } else [tab] = await Promise.race([chrome.tabs.query({ active: true, currentWindow: true }), request.stopDeadline]);
@@ -692,6 +708,7 @@ async function start(mode, tabId = null, options = {}) {
         while (response !== timedOut && !session.stopping && ![...frames].some(frame => frame.tabId === tab.id && relayReady(frame)) && Date.now() < deadline) {
           await new Promise(resolve => setTimeout(resolve, 50));
         }
+        checkStarting();
         if (response === timedOut || ![...frames].some(frame => frame.tabId === tab.id && relayReady(frame))) throw refused("Cassini cannot reach this page yet. Try again from the meeting tab.", "pageUnreachable");
 
       } else {
@@ -770,6 +787,8 @@ async function start(mode, tabId = null, options = {}) {
   } finally {
     if (request.timer != null) sessionTimers.cancel(request.timer);
     pendingStarts.delete(key);
+    release();
+    notifyControl();
   }
 }
 
@@ -1011,7 +1030,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       const result={...(scoped ? popupTabStatus(message.tabId) : status()),browserHealth:browserHealth(), transitions:history};
       if (scoped) {
         const tab = listed.get(message.tabId) || mainFrame(message.tabId)?.port.sender.tab ||
-          (fresh ? await chrome.tabs.get(message.tabId).catch(() => null) : null);
+          (fresh && !result.starting ? await chrome.tabs.get(message.tabId).catch(() => null) : null);
         const site = lookup(tab?.url), frame = mainFrame(message.tabId), callId = activeCalls.get(message.tabId);
         result.site = siteKey(tab?.url);
         result.siteEnabled = !!site;
@@ -1197,7 +1216,7 @@ async function stopFromPopup(message) {
   const session = sessions.get(message.tabId);
   if (!session && message.captureId === undefined) {
     const request = pendingStartRequest(message.tabId);
-    if (request) { armStartDeadline(request, "user"); return; }
+    if (request) { armStartDeadline(request, "user"); return request.settled; }
   }
   if (!session || (typeof message.captureId === "string" && session.token !== message.captureId)) throw refused("That recording already ended.", "gone");
   return stop(session);
@@ -1223,21 +1242,28 @@ async function controlCommandBody(command, intent = {}) {
   } else {
     if (!command.independent && firstSession() && firstSession().tabId !== command.tabId) throw refused("A recording is already running. Stop it before starting another.", "busy");
     const session = sessions.get(command.tabId);
-    if (command.captureId !== undefined && session?.token !== command.captureId && !((intent.cancelledResume || intent.cancelledStart) && !session))
+    if (command.captureId !== undefined && session?.token !== command.captureId && !(intent.cancelledStart && !session))
       throw refused("That recording is no longer active.", "gone");
     if (session) await stop(session, command.reason);
-    else cancelPendingStart(command);
+    else {
+      const request = cancelPendingStart(command);
+      if (request) {
+        await request.settled;
+        // A legacy Stop lets startup finish within its grace period.
+        if (request.session && sessions.get(command.tabId) === request.session) await stop(request.session, command.reason);
+      }
+    }
   }
   return controlStatus(command.independent ? command.tabId : null);
 }
 function cancelPendingStart(command) {
-  const request = pendingStarts.get(command.tabId);
+  const request = pendingStartRequest(command.tabId);
   if (command.captureId !== undefined && sessions.get(command.tabId)?.token !== command.captureId &&
       request?.resumeCapture?.captureId !== command.captureId) return;
   if (!request || (!command.independent && firstSession() && firstSession().tabId !== command.tabId)) return false;
   // Legacy Start still completes first when it finishes within the grace period.
   armStartDeadline(request, command.reason, command.independent === true);
-  return true;
+  return request;
 }
 // Open popups hear about worker state changes instead of polling for them.
 const popupPorts = new Set();

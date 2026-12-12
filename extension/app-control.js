@@ -351,7 +351,7 @@ export class AppControl {
             AppControl.utf8ByteLength(message.captureId) <= 200))
         && (message.reason === undefined || (message.action === 'stop' &&
             ['user', 'callEnded', 'tabClosed', 'pageGone', 'disk', 'error', 'appQuit'].includes(message.reason)));
-      const intent = { message, cancelled: false, cancelledResume: false };
+      const intent = { message, cancelled: false, cancelledStart: false };
       if (validOptions && message.action === 'start') this.startIntents.set(key, intent);
       if (message.action === 'stop' && AppControl.validTabId(message.tabId) && validOptions) {
         for (const pending of this.startIntents.values()) {
@@ -359,13 +359,13 @@ export class AppControl {
           const target = pending.message.resumeCapture;
           if (message.captureId !== undefined && message.captureId !== target?.captureId) continue;
           // Stop may arrive before the queued Start has reserved its tab.
-          pending.stopCommand ??= message;
-          if (message.independent === true && target) {
+          (pending.stopEntries ??= []).push({command: message, intent});
+          if (message.independent === true) {
             pending.cancelled = true;
-            intent.cancelledResume = true;
+            intent.cancelledStart = true;
           }
         }
-        intent.cancelledStart = this.cancelPending(message);
+        if (this.cancelPending(message)) intent.cancelledStart = true;
       }
       // D58: `resultCode` carries the open result `code` (SPEC-CONTROL "Result
       // codes"). A Start this app cancelled itself is not classified.

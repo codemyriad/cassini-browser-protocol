@@ -300,19 +300,62 @@ for (const independent of [true, false]) {
   }
 }
 
-test('Stop received before Start begins still bounds a stalled lookup', async () => {
+test('a queued legacy Stop for a resumed capture still bounds lookup and succeeds', async () => {
   const app = await setup();
   let deadline;
   app.api.sessionTimers.later = (fn, ms) => (deadline = {fn, ms});
   app.api.sessionTimers.cancel = () => { deadline = null; };
   app.chrome.tabs.get = () => new Promise(() => {});
   try {
-    const starting = app.command(command('one', 'start', 2));
-    const stopping = app.command(command('two', 'stop', 2));
+    const starting = app.command(command('one', 'start', 2, {callGeneration:'call-2', resumeCapture:{captureId:'resume', timelineOriginMs:10}}));
+    const stopping = app.command(command('two', 'stop', 2, {independent:false, captureId:'resume'}));
     await until(() => deadline?.ms === 15000);
     deadline.fn();
     assert.equal((await starting).ok, false);
     assert.equal((await stopping).ok, true);
     assert.equal(app.audio.length, 0);
+  } finally { app.close(); }
+});
+
+test('a queued independent Stop cancels Start even after a busy legacy Stop', async () => {
+  const app = await twoMeetings();
+  try {
+    assert.ok((await app.command(command('other', 'start', 3))).ok);
+    const starting = app.command(command('one', 'start', 2));
+    const legacy = app.command(command('legacy', 'stop', 2, {independent:false}));
+    const stopping = app.command(command('cancel', 'stop', 2));
+    app.pages[0].onDisconnect.emit();
+    const result = await starting;
+    assert.equal(result.ok, false);
+    assert.equal(result.code, undefined);
+    assert.equal((await legacy).code, 'busy');
+    assert.ok((await stopping).ok);
+    assert.equal(app.audio.length, 1);
+    assert.ok((await app.command(command('finish', 'stop', 3))).ok);
+  } finally { app.close(); }
+});
+
+test('Stop after control reconnect waits for the old lookup to release its slot', async () => {
+  const app = await setup();
+  const lookup = app.chrome.tabs.get;
+  let entered = false, deadline;
+  app.chrome.tabs.get = id => {
+    app.chrome.tabs.get = lookup;
+    entered = true;
+    return new Promise(() => {});
+  };
+  app.api.sessionTimers.later = (fn, ms) => (deadline = {fn, ms});
+  app.api.sessionTimers.cancel = () => {};
+  try {
+    app.ports[0].onMessage.emit(command('old', 'start', 2));
+    await until(() => entered);
+    const port = await app.reconnect();
+    const stopping = app.command(command('cancel', 'stop', 2));
+    await until(() => deadline?.ms === 15000);
+    assert.ok(!port.sent.some(m => m.requestId === 'cancel'));
+    deadline.fn();
+    assert.ok((await stopping).ok);
+    assert.ok((await app.command(command('retry', 'start', 2))).ok);
+    assert.ok((await app.command(command('finish', 'stop', 2))).ok);
   } finally { app.close(); }
 });
