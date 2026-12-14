@@ -68,6 +68,7 @@ test('popup record: Start asks the app, which records through its own command', 
     const accepted = await reply;
     assert.equal(accepted.error, undefined);
     assert.deepEqual(plain(accepted.recordRequest), { action: 'start', state: 'accepted' });
+    assert.equal((await rpc(app, { type: 'recordRequest', action: 'start', tabId: 2 })).code, 'busy', 'acceptance still awaits the app command');
     // The app's own manual Start: its options, its requestId.
     const result = await app.command({ type: 'command', requestId: 'app-manual-1', action: 'start', tabId: 2, mode: 'tracks', independent: true, keepOnNavigation: true, callGeneration: ask.callGeneration });
     assert.equal(result.ok, true);
@@ -486,6 +487,9 @@ for (const [change, code] of [['reconnect', 'appUnavailable'], ['call change', '
       };
       const reply = rpc(app, {type: 'recordRequest', action: 'start', tabId: 2});
       assert.equal(await entered.promise, 2);
+      const status = await rpc(app, {type: 'status', tabId: 2});
+      assert.deepEqual(plain(status.recordRequest), {action: 'start', state: 'pending'});
+      assert.equal((await rpc(app, {type: 'recordRequest', action: 'start', tabId: 2})).code, 'busy');
       if (change === 'reconnect') configure(await app.reconnect());
       else if (change === 'call change') {
         app.pages[0].onMessage.emit({type: 'discovery', sourceCount: 2, callId: 'replacement'});
@@ -507,3 +511,57 @@ for (const [change, code] of [['reconnect', 'appUnavailable'], ['call change', '
     } finally { app.close(); }
   });
 }
+
+for (const change of ['tab removal', 'top document replacement without a main relay']) {
+  test(`popup Start refuses ${change} during calls-v2 publication`, async () => {
+    const app = await setup(0);
+    const gate = Promise.withResolvers();
+    try {
+      const control = app.api.appControl;
+      const port = control.port;
+      port.onMessage.emit({type: 'configure', capabilities: ['calls-v2']});
+      const url = 'https://meet.google.com/example';
+      const commit = documentId => app.chrome.webNavigation.onCommitted.emit({tabId: 2, frameId: 0, documentId, url});
+      if (change !== 'tab removal') {
+        app.tabs.set(2, {id: 2, url});
+        app.chrome.tabs.onUpdated.emit(2, {url}, app.tabs.get(2));
+        commit('doc-1');
+        assert.equal((await app.api.meetings({callsV2: true})).meetings[0].hook, 'pending');
+      }
+      const snapshot = control.snapshot;
+      control.snapshot = async options => { await gate.promise; return snapshot(options); };
+      control.publish();
+      const entered = waiting(control);
+      const reply = rpc(app, {type: 'recordRequest', action: 'start', tabId: 2});
+      await entered;
+      if (change === 'tab removal') app.chrome.tabs.onRemoved.emit(2);
+      else commit('doc-2');
+      gate.resolve();
+      const result = await Promise.race([reply, asked(app)]);
+      assert.equal(result.code, 'gone');
+      assert.equal(sent(port, 'recordRequest').length, 0);
+      assert.equal((await rpc(app, {type: 'status', tabId: 2})).recordRequest, undefined);
+    } finally { gate.resolve(); app.close(); }
+  });
+}
+
+test('popup Start ignores obsolete relays and a stale listing after an unlisted redirect', async () => {
+  const app = await setup(0);
+  try {
+    const port = app.ports[0];
+    port.onMessage.emit({type: 'configure', capabilities: ['calls-v2']});
+    const url = 'https://meet.google.com/example';
+    app.chrome.tabs.onUpdated.emit(2, {url}, {id: 2, url});
+    const redirect = app.tabs.get(99).url;
+    app.tabs.set(2, {id: 2, url: redirect});
+    app.chrome.webNavigation.onCommitted.emit({tabId: 2, frameId: 0, documentId: 'other', url: redirect});
+    assert.ok([...app.api.frames][0].obsolete);
+    // Try both before and after tabs.onUpdated evicts the stale listing.
+    for (const updated of [false, true]) {
+      if (updated) app.chrome.tabs.onUpdated.emit(2, {url: redirect}, app.tabs.get(2));
+      const reply = rpc(app, {type: 'recordRequest', action: 'start', tabId: 2});
+      assert.equal((await Promise.race([reply, asked(app)])).code, 'gone');
+      assert.equal(sent(port, 'recordRequest').length, 0);
+    }
+  } finally { app.close(); }
+});
