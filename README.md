@@ -155,9 +155,13 @@ Most of this code was written by coding agents (one per app, plus a reviewer), s
 read by a human but not proof-read line by line. The vectors and the browser tests are the
 evidence that it works; a gap in them is a bug worth reporting.
 
-## SPEC v1.1, native sessions and browser targets
+## Recording spec, native sessions and browser targets
 
-SPEC v1.1 amends wire/session version 1 additively. Both native recorders use the same
+[SPEC.md](SPEC.md) keeps wire and session version 1. The v1.2 draft adds optional
+`labelSource` provenance for browser tracks and discovered sources. Both native
+hosts must adopt the matching vectors before rollout.
+
+The native session format introduced in v1.1 uses the same
 one-WAV-per-source folder: `source: "macos"` and `source: "gnome"`, with microphone and
 system/application audio kept separate. `conformance/native-session/` contains complete
 synthetic WAV files and both native manifest variants, checked by
