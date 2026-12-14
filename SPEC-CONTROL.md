@@ -2480,6 +2480,11 @@ the native control wire.
 | `start` with `tabId`, `mode: "tab"` | Starts whole-tab capture from the browser gesture. |
 | `stop` with `tabId` and, when available, `captureId` | Stops the displayed whole-tab capture directly. |
 
+In extension 0.2.50 the Start checks also cover the asynchronous tab lookup.
+If the control connection changes during lookup, the click fails locally with
+`appUnavailable`. If the call or main document changes before publication,
+the worker refuses the stale request with `gone` instead of sending it to the app.
+
 The current worker does not emit `reloadRequired` or handle the legacy
 `reloadMeetingTab` popup action. An incompatible hook reports `unavailable`.
 
