@@ -477,43 +477,51 @@ function settleRecordRequest(command) {
 async function requestRecording(action, tabId) {
   if (!["start", "stop"].includes(action)) throw refused("Unknown recording action.", "invalid");
   if (!validTabId(tabId)) throw refused("Choose a valid browser tab.", "invalid");
-  if (recordRequests.get(tabId)?.state === "pending") throw refused("Cassini is still answering the previous request.", "busy");
+  if (popupRecordRequest(tabId)) throw refused("Cassini is still answering the previous request.", "busy");
   const unavailable = appControl.recordUnavailable();
   if (unavailable) throw unavailable;
-  let build;
-  if (action === "start") {
-    let tab;
-    try { tab = await chrome.tabs.get(tabId); }
-    catch { throw refused("That meeting is no longer available.", "gone"); }
-    if (!/^https?:/.test(tab?.url || "")) throw refused("Open the meeting tab first. Recording works on web pages only.", "notWebPage");
-    if (!appControl.callsV2 && ![...frames].some(frame => frame.tabId === tabId && relayReady(frame) && frame.sourceCount > 0))
-      throw refused("No audio is available from that meeting yet.", "noSources");
-    if (!listed.has(tabId) && ![...frames].some(frame => frame.tabId === tabId)) throw refused("Choose a meeting to record.", "gone");
-    const callId = activeCalls.get(tabId);
-    build = () => {
-      if (sessions.has(tabId) || pendingStartFor(tabId) || activeCalls.get(tabId) !== callId)
-        throw refused("The meeting changed before Cassini could start. Try again.", "gone");
-      if (appControl.callsV2) return {action, tabId, ...(callId ? {callId} : {})};
-      return {action, tabId, callGeneration:callId || documentFor(tabId), documentGeneration:documentFor(tabId), pageState:pageState(tabId), title:tab.title || "Meeting", url:tab.url};
-    };
-  } else {
-    // Stop is bound to the capture (or pending start) the user clicked Stop
-    // for. If it ended or was replaced while publication drained, the ask is
-    // refused: it never names a newer recording in the same tab.
-    const target = sessions.get(tabId) ?? pendingStartRequest(tabId);
-    if (!target) throw refused("No recording is running in this tab.", "gone");
-    build = () => {
-      const session = "token" in target ? target : target.session; // a session, or the pending start's capture
-      const current = session ? sessions.get(tabId) === session : [...pendingStarts.values()].includes(target);
-      if (!current) throw refused("That recording already ended.", "gone");
-      return { action, tabId, ...(session ? { captureId: session.token } : {}) };
-    };
-  }
-  if (recordRequests.get(tabId)?.state === "pending") throw refused("Cassini is still answering the previous request.", "busy");
-  clearRecordRequest(tabId);
+  // Reserve the tab before Chrome can yield to another popup or a tab removal.
+  const target = action === "stop" ? sessions.get(tabId) ?? pendingStartRequest(tabId) : null;
+  if (action === "stop" && !target) throw refused("No recording is running in this tab.", "gone");
   const request = { action, state: "pending", epoch: appControl.recordEpoch };
   recordRequests.set(tabId, request);
   try {
+    let build;
+    if (action === "start") {
+      const callId = activeCalls.get(tabId);
+      const documentId = documentFor(tabId);
+      // A committed top document can have only embedded relays, or none yet.
+      const topDocument = () => documents.get(tabId)?.id ?? documentFor(tabId);
+      const topDocumentId = topDocument();
+      let tab;
+      try { tab = await chrome.tabs.get(tabId); }
+      catch { throw refused("That meeting is no longer available.", "gone"); }
+      if (appControl.recordEpoch !== request.epoch) throw appControl.recordConnectionLost();
+      if (!/^https?:/.test(tab?.url || "")) throw refused("Open the meeting tab first. Recording works on web pages only.", "notWebPage");
+      if (!appControl.callsV2 && ![...frames].some(frame => frame.tabId === tabId && relayReady(frame) && frame.sourceCount > 0))
+        throw refused("No audio is available from that meeting yet.", "noSources");
+      const checkMeeting = () => {
+        const eligible = (listed.has(tabId) && lookup(tab.url)) || [...frames].some(frame => frame.tabId === tabId && !frame.obsolete);
+        if (recordRequests.get(tabId) !== request || pageState(tabId) === "closed" || !eligible ||
+            sessions.has(tabId) || pendingStartFor(tabId) || activeCalls.get(tabId) !== callId ||
+            topDocument() !== topDocumentId || documentFor(tabId) !== documentId)
+          throw refused("The meeting changed before Cassini could start. Try again.", "gone");
+      };
+      checkMeeting();
+      build = () => {
+        checkMeeting();
+        if (appControl.callsV2) return {action, tabId, ...(callId ? {callId} : {})};
+        return {action, tabId, callGeneration:callId || documentId, documentGeneration:documentId, pageState:pageState(tabId), title:tab.title || "Meeting", url:tab.url};
+      };
+    } else {
+      // Stop stays bound to the capture or pending start the user clicked.
+      build = () => {
+        const session = "token" in target ? target : target.session;
+        const current = session ? sessions.get(tabId) === session : [...pendingStarts.values()].includes(target);
+        if (!current || recordRequests.get(tabId) !== request) throw refused("That recording already ended.", "gone");
+        return { action, tabId, ...(session ? { captureId: session.token } : {}) };
+      };
+    }
     const answer = await appControl.requestRecording(build);
     if (!answer.ok) throw popupRefusal(answer.error, answer.code);
     if (recordRequests.get(tabId) === request) {
@@ -801,8 +809,10 @@ async function start(mode, tabId = null, options = {}) {
 const spanDocument = frame => frame.topDocumentId;
 function stampDocument(packet, documentGeneration) {
   if (packet?.type !== "track") return packet;
-  const { documentGeneration: _ignored, ...track } = packet;
-  return validToken(documentGeneration) ? { ...track, documentGeneration } : track;
+  const track = { ...packet };
+  if (validToken(documentGeneration)) track.documentGeneration = documentGeneration;
+  else delete track.documentGeneration;
+  return track;
 }
 
 // One admission path for page frames and whole-tab offscreen capture. A retired

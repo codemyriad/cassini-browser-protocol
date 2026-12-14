@@ -25,7 +25,7 @@ Conformance uses an isolated socket with NDJSON envelopes and CASSINI_CONTROL_SO
 a host launcher may adapt its private IPC to this test interface. It must not use or touch
 the user's running app/socket, desktop, tabs, devices or recordings.
 
-**Page content may report counts only, never titles/URLs, start/stop, or paths.** Background
+**Page discovery may report source counts and call state, never titles/URLs, start/stop, or paths.** Background
 gets tab metadata from Chrome. A page's reports are advisory discovery hints, not verified
 participant identities or permission to record. Audio commands retain the existing token
 and request checks. An untrusted page cannot send management commands through its relay.
@@ -1340,6 +1340,10 @@ that tab is recording or starting, **Stop recording**. For separate tracks the p
 (capture choices, Library entry, manual-Stop memory, native ownership) and acts
 through its ordinary control `command`. The explicit whole-tab fallback uses a separate browser action.
 
+On a `calls-v2` connection, use the [Simple call signals](#simple-call-signals-calls-v2-d-1441)
+Start fields and skip the following opt-in exchange. Request correlation, results
+and the distinction between acceptance and capture still apply.
+
 Hello advertises `popup-record-v1`. An adopting app opts in on each control
 connection, after hello, with `{"type":"recordRequests","enabled":true}`; the
 extension always answers `{"type":"recordRequestsConfigured","enabled":B}` (false
@@ -1440,6 +1444,10 @@ the catalog's companion privacy line. There are no protocol or capture-policy ch
 
 
 ### Popup status, roster and actions (extension 0.2.37)
+
+> For the current worker, see [Current popup messages](#current-popup-messages).
+> The collector, document-start evidence and reload instructions below describe
+> the earlier worker.
 
 These are popup-to-worker messages and popup rendering rules. They are not app protocol: nothing here changes
 the control port, capture policy or admission. Only the extension's own popup page may send them.
@@ -2386,8 +2394,9 @@ unchanged (`captureId`, or none while the Start is pending) and never carries
 {"type":"recordRequest","requestId":"popup-1731500000000-3","action":"stop","tabId":2,"captureId":"capture-1"}
 ```
 
-Page discovery messages stay counts only; a page still cannot start, stop or name
-a recording.
+The hook sends `discovery` with `sourceCount` and `callId` (null outside a call).
+The relay checks both fields and derives `heard` from the presence of a call ID.
+A page cannot start, stop or name a recording.
 
 ### App policy (both apps)
 
@@ -2456,6 +2465,28 @@ started, a tab alias (1, 2, … in order of first appearance, never a tabId), th
 event (`hooked`, `hookUnavailable`, `callStarted`, `callEnded`, `recordingStarted`,
 `recordingStopped`, `discarded`, `fallbackStarted`) and its reason. It is part of
 Copy details. It never includes URLs, titles, call or document ids, paths or audio.
+
+### Current popup messages
+
+The popup sends private runtime messages with `target: "background"`. The
+worker checks the extension ID and popup URL. These messages are separate from
+the native control wire.
+
+| Popup message | Worker behavior |
+| --- | --- |
+| `status` with `tabId` | Returns capture state, browser health, site settings and the tab's active or inactive call evidence. With `fresh: true`, also injects missing eligible hooks on demand and reads the roster. A `changed` notice on the `cassini-popup` port triggers a plain status read. |
+| `detectSite` with `tabId`, `site`, `enabled` | Checks the scheme and hostname against the current tab before changing the user site list. The popup refreshes with `fresh: true` after success. |
+| `recordRequest` with `tabId`, `action` | Asks the app to start or stop separate tracks using the negotiated request format. The worker supplies the request ID and resolves the call or capture. |
+| `start` with `tabId`, `mode: "tab"` | Starts whole-tab capture from the browser gesture. |
+| `stop` with `tabId` and, when available, `captureId` | Stops the displayed whole-tab capture directly. |
+
+In extension 0.2.50 the Start checks also cover the asynchronous tab lookup.
+If the control connection changes during lookup, the click fails locally with
+`appUnavailable`. If the call or main document changes before publication,
+the worker refuses the stale request with `gone` instead of sending it to the app.
+
+The current worker does not emit `reloadRequired` or handle the legacy
+`reloadMeetingTab` popup action. An incompatible hook reports `unavailable`.
 
 ### Removed under `calls-v2`
 

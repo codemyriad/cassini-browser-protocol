@@ -60,6 +60,11 @@ exponents are permitted for offsetMs; NaN and Infinity tokens are invalid JSON.
 
 ## Requests and responses
 
+The table covers the base native audio exchange. Negotiating
+`source-outcomes-v1` adds `sources` and `trackEnd` (see Multi-stream capture).
+The popup's `recordRequest` and the app's `command` travel separately from
+these audio requests. See [SPEC-CONTROL.md](SPEC-CONTROL.md) for both.
+
 | Request | Required fields | Optional fields | Response |
 | --- | --- | --- | --- |
 | start | type="start" | version integer 1, title string | started, path string |

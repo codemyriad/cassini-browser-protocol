@@ -198,7 +198,10 @@ export class AppControl {
     this.recordEpoch++;
     const pending = [...this.recordRequests.values()];
     this.recordRequests.clear();
-    for (const request of pending) { this.cancel(request.timer); request.reject(request.lost()); }
+    for (const request of pending) { this.cancel(request.timer); request.reject(this.recordConnectionLost()); }
+  }
+  recordConnectionLost() {
+    return Object.assign(new Error('Cassini disconnected before answering. Check the Cassini app.'), { code: 'appUnavailable' });
   }
   recordUnavailable() {
     const unavailable = this.recordAvailability();
@@ -228,8 +231,7 @@ export class AppControl {
     const requestId = `popup-${this.connectedAt}-${++this.recordSequence}`;
     let request;
     const answer = new Promise((resolve, reject) => {
-      request = { resolve, reject,
-        lost: () => Object.assign(new Error('Cassini disconnected before answering. Check the Cassini app.'), { code: 'appUnavailable' }) };
+      request = { resolve, reject };
     });
     const live = () => this.recordRequests.get(requestId) === request;
     const fail = error => {
@@ -245,7 +247,7 @@ export class AppControl {
       await this.flushPublication(live);
       // Timed out, disconnected or revoked meanwhile: the ask is never sent.
       if (!live()) return;
-      if (port !== this.port || epoch !== this.recordEpoch) return fail(request.lost());
+      if (port !== this.port || epoch !== this.recordEpoch) return fail(this.recordConnectionLost());
       const refused = this.recordUnavailable();
       if (refused) return fail(refused);
       const body = typeof build === 'function' ? build() : build;
