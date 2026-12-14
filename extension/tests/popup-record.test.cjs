@@ -141,6 +141,34 @@ test('popup record: Start is refused locally, before any ask, when the tab canno
   } finally { app.close(); }
 });
 
+for (const [failure, code] of [['rejected lookup', 'gone'], ['missing URL', 'notWebPage']]) {
+  test(`popup Start releases the tab after a ${failure} and allows a retry`, async () => {
+    const app = await setup();
+    try {
+      const port = app.ports[0];
+      port.onMessage.emit({ type: 'configure', capabilities: ['calls-v2'] });
+      const start = { type: 'recordRequest', action: 'start', tabId: 2 };
+      const get = app.chrome.tabs.get;
+      app.chrome.tabs.get = async id => {
+        app.chrome.tabs.get = get;
+        if (failure === 'rejected lookup') throw Error('tab unavailable');
+        return { id };
+      };
+      assert.equal((await rpc(app, start)).code, code);
+      assert.equal(sent(port, 'recordRequest').length, 0);
+      assert.equal((await rpc(app, { type: 'status', tabId: 2 })).recordRequest, undefined);
+
+      const retry = rpc(app, start);
+      const ask = await asked(app);
+      assert.equal(ask.tabId, 2);
+      assert.equal(ask.callId, app.api.activeCalls.get(2));
+      port.onMessage.emit({ type: 'recordRequestResult', requestId: ask.requestId, ok: true });
+      assert.equal((await retry).error, undefined);
+      assert.equal(sent(port, 'recordRequest').length, 1);
+    } finally { app.close(); }
+  });
+}
+
 test('popup record: a disconnected or silent app fails the ask; it is never retried', async () => {
   const app = await setup();
   try {
