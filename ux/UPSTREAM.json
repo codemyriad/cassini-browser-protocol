@@ -1,7 +1,7 @@
 {
   "repository": "codemyriad/cassini-ux",
   "branch": "main",
-  "commit": "cb8422f96da0fe3aef73f1a3ac3976af9deaf954",
+  "commit": "692d5b63d3d0b105f27ead6674ea200f6835f216",
   "note": "Vendored copies; never edit them here. Change cassini-ux first, then bump this pin (python3 tools/brand-tokens.py --write after copying).",
   "files": {
     "brand/tokens.json": {
