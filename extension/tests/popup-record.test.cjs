@@ -469,3 +469,41 @@ test('accepted popup Stop stays visible until the app cancels a pending tab look
     assert.ok((await stopping).ok);
   } finally { app.close(); }
 });
+
+for (const [change, code] of [['reconnect', 'appUnavailable'], ['call change', 'gone'], ['navigation without a call', 'gone']]) {
+  test(`popup Start cannot cross a ${change} while Chrome resolves the tab`, async () => {
+    const app = await setup(change === 'navigation without a call' ? 0 : 3);
+    const lookup = Promise.withResolvers();
+    const entered = Promise.withResolvers();
+    try {
+      const configure = port => port.onMessage.emit({type: 'configure', capabilities: ['calls-v2']});
+      configure(app.ports[0]);
+      const get = app.chrome.tabs.get;
+      app.chrome.tabs.get = id => {
+        app.chrome.tabs.get = get;
+        entered.resolve(id);
+        return lookup.promise;
+      };
+      const reply = rpc(app, {type: 'recordRequest', action: 'start', tabId: 2});
+      assert.equal(await entered.promise, 2);
+      if (change === 'reconnect') configure(await app.reconnect());
+      else if (change === 'call change') {
+        app.pages[0].onMessage.emit({type: 'discovery', sourceCount: 2, callId: 'replacement'});
+      } else {
+        app.chrome.webNavigation.onCommitted.emit({tabId: 2, frameId: 0, documentId: 'next', url: app.tabs.get(2).url});
+        app.frame(2, 0, 0, 'next');
+        assert.equal(app.api.activeCalls.get(2), undefined);
+      }
+      const port = app.ports.at(-1);
+      // Fail immediately if the stale request reaches the app, even with fixture timers frozen.
+      const leaked = Promise.withResolvers();
+      port.onPost.addListener(() => {
+        if (sent(port, 'recordRequest').length) leaked.resolve('sent');
+      });
+      lookup.resolve(app.tabs.get(2));
+      assert.equal(await Promise.race([reply.then(result => result.code), leaked.promise]), code);
+      assert.equal(sent(port, 'recordRequest').length, 0);
+      assert.equal((await rpc(app, {type: 'status', tabId: 2})).recordRequest, undefined);
+    } finally { app.close(); }
+  });
+}

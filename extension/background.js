@@ -482,19 +482,23 @@ async function requestRecording(action, tabId) {
   if (unavailable) throw unavailable;
   let build;
   if (action === "start") {
+    // The control request's own disconnect guard starts only after this lookup.
+    const epoch = appControl.recordEpoch;
+    const callId = activeCalls.get(tabId);
+    const documentId = documentFor(tabId);
     let tab;
     try { tab = await chrome.tabs.get(tabId); }
     catch { throw refused("That meeting is no longer available.", "gone"); }
+    if (appControl.recordEpoch !== epoch) throw appControl.recordConnectionLost();
     if (!/^https?:/.test(tab?.url || "")) throw refused("Open the meeting tab first. Recording works on web pages only.", "notWebPage");
     if (!appControl.callsV2 && ![...frames].some(frame => frame.tabId === tabId && relayReady(frame) && frame.sourceCount > 0))
       throw refused("No audio is available from that meeting yet.", "noSources");
     if (!listed.has(tabId) && ![...frames].some(frame => frame.tabId === tabId)) throw refused("Choose a meeting to record.", "gone");
-    const callId = activeCalls.get(tabId);
     build = () => {
-      if (sessions.has(tabId) || pendingStartFor(tabId) || activeCalls.get(tabId) !== callId)
+      if (sessions.has(tabId) || pendingStartFor(tabId) || activeCalls.get(tabId) !== callId || documentFor(tabId) !== documentId)
         throw refused("The meeting changed before Cassini could start. Try again.", "gone");
       if (appControl.callsV2) return {action, tabId, ...(callId ? {callId} : {})};
-      return {action, tabId, callGeneration:callId || documentFor(tabId), documentGeneration:documentFor(tabId), pageState:pageState(tabId), title:tab.title || "Meeting", url:tab.url};
+      return {action, tabId, callGeneration:callId || documentId, documentGeneration:documentId, pageState:pageState(tabId), title:tab.title || "Meeting", url:tab.url};
     };
   } else {
     // Stop is bound to the capture (or pending start) the user clicked Stop
@@ -801,8 +805,10 @@ async function start(mode, tabId = null, options = {}) {
 const spanDocument = frame => frame.topDocumentId;
 function stampDocument(packet, documentGeneration) {
   if (packet?.type !== "track") return packet;
-  const { documentGeneration: _ignored, ...track } = packet;
-  return validToken(documentGeneration) ? { ...track, documentGeneration } : track;
+  const track = { ...packet };
+  if (validToken(documentGeneration)) track.documentGeneration = documentGeneration;
+  else delete track.documentGeneration;
+  return track;
 }
 
 // One admission path for page frames and whole-tab offscreen capture. A retired
