@@ -240,8 +240,19 @@ role: `extension/brand-tokens.css` is generated from the vendored
 `ux/brand/tokens.json` by `python3 tools/brand-tokens.py --write`, light on
 `:root` and dark under `prefers-color-scheme: dark`; the popup holds no colour
 literal. Start and Stop use the Record red (L-20), secondary buttons ink at 10%
-(L-54). The subtitle and the privacy line are the cassini-ux catalog's
-`settings.tab.browserCompanion` and `companion.privacy`, verbatim.
+(L-54).
+
+The extension ships an English manifest and popup. The popup uses three
+English strings verbatim from the shared catalog.
+
+| Popup text | cassini-ux key |
+| --- | --- |
+| Browser companion | `settings.tab.browserCompanion` |
+| Detect calls on this site | `companion.detectCallsOnSite` |
+| Privacy notice | `companion.privacy` |
+
+The alignment tests also check that each entry has translations for Italian,
+French, Spanish, Brazilian Portuguese and European Portuguese in the catalog.
 
 `ux/UPSTREAM.json` pins the vendored cassini-ux files (tokens, `saturn-nav.svg`,
 `ux/strings/strings.json`) by commit and SHA-256. Never edit them here: change

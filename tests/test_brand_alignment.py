@@ -209,16 +209,30 @@ class SharedCopy(unittest.TestCase):
         self.header = Header()
         self.header.feed(POPUP_HTML)
 
-    def test_subtitle_is_the_catalog_name_for_the_companion(self):
-        self.assertEqual(self.header.text['subtitle'], CATALOG['settings.tab.browserCompanion']['en'])
+    def test_shared_popup_copy_matches_catalog_in_english_and_has_translations(self):
+        for element, key in (
+            ('subtitle', 'settings.tab.browserCompanion'),
+            ('detect-site-label', 'companion.detectCallsOnSite'),
+            ('privacy', 'companion.privacy'),
+        ):
+            with self.subTest(key=key):
+                entry = CATALOG[key]
+                self.assertEqual(self.header.text[element].strip(), entry['en'])
+                for locale in ('it', 'fr', 'es', 'pt-BR', 'pt-PT'):
+                    with self.subTest(locale=locale):
+                        text = entry['l10n'][locale]['text']
+                        self.assertIsInstance(text, str)
+                        self.assertTrue(text.strip())
+        self.assertEqual(CATALOG['companion.privacy']['status'], 'drawn')
 
-    def test_detect_site_label_matches_the_catalog(self):
-        self.assertEqual(self.header.text['detect-site-label'].strip(), CATALOG['companion.detectCallsOnSite']['en'])
-
-    def test_privacy_promise_is_the_companion_line_verbatim(self):
-        entry = CATALOG['companion.privacy']
-        self.assertEqual(entry['status'], 'drawn')
-        self.assertEqual(self.header.text['privacy'], entry['en'])
+    def test_manifest_and_popup_title_use_the_catalog_companion_name(self):
+        manifest = json.loads((EXTENSION / 'manifest.json').read_text())
+        name = CATALOG['settings.tab.browserCompanion']['en']
+        title = f'Cassini {name.lower()}'
+        self.assertEqual(manifest['name'], f'Cassini {name.title()}')
+        self.assertEqual(manifest['action']['default_title'], title)
+        self.assertEqual(manifest['commands']['_execute_action']['description'], f'Open {title}')
+        self.assertIn(f'<title>{title}</title>', POPUP_HTML)
 
     def test_no_copy_contradicts_the_privacy_promise(self):
         for name, text in POPUP_SOURCES.items():
