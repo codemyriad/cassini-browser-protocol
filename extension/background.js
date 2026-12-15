@@ -1049,7 +1049,12 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         result.site = siteKey(tab?.url);
         result.siteEnabled = !!site;
         result.builtin = !!site?.id;
-        result.tabEvidence = {tabId:message.tabId, transport:{page:frame && relayReady(frame) ? "ready" : "unavailable"},
+        result.tabEvidence = {tabId:message.tabId, transport:{
+          page:frame && relayReady(frame) ? "ready" : "unavailable",
+          detail:{frames:[...frames].filter(f => f.tabId === message.tabId && !f.obsolete).length,
+            main:!!frame, relayAlive:!!frame?.relayAlive, hookReady:!!frame?.hookReady,
+            checking:!!frame?.checking, sources:frame?.sourceCount, pageState:pageState(message.tabId)}
+        },
           callEvidence:{state:callId ? "active" : "inactive", reason:callId ? "activeCall" : "nonCall"},
           captureCapability:{kind:callId ? "separated" : "unknown", assurance:callId ? "observed" : "unknown"}};
         // Whole-tab Start is refused while any other recording runs; say so instead of offering it.

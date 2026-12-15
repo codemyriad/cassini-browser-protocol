@@ -108,7 +108,9 @@ function popupStatus(result, tab, reloadedTabId) {
   if (current?.state === 'reloadRequired') return {...view, tone: 'warning', reloadTabId: tab.id,
     title: 'This tab needs to reload', description: 'Check that Cassini always has access to this site, then reload the tab and rejoin your call.'};
   if (sourcedRow?.state === 'unavailable') return {...view, tone: 'warning', title: 'Separate tracks are unavailable on this tab',
-    description: 'You can record everything this tab plays as one stereo track.'};
+    description: result.siteEnabled && !result.builtin && result.tabEvidence?.tabId === tab.id ?
+      'If you just enabled detection, reload this tab after the call and before your next one. For now, whole-tab recording captures playback only.' :
+      'You can record everything this tab plays as one stereo track.'};
   if (current?.state === 'checking') return {...view, title: 'Checking the page connection…',
     description: 'The extension is checking whether it can reach this meeting’s audio sources. Recording is not confirmed.'};
   if (result?.tabEvidence?.tabId === tab.id) {

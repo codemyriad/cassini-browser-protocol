@@ -64,6 +64,31 @@ try {
   await meeting.reload();
   assert.equal((await state()).siteEnabled,false);
   assert.equal(await hooked(),false);
+  // A site may lock its WebRTC constructor before the user opts in. Late
+  // installation must leave it alone. The next document gets the hook first.
+  await meeting.evaluate(()=>Object.defineProperty(window,'RTCPeerConnection',{writable:false}));
+  assert.equal((await enable(true))?.error,undefined);
+  await popup.getByRole('heading',{name:'Separate tracks are unavailable on this tab'}).waitFor();
+  assert.equal(await hooked(),false);
+  const detail = async () => JSON.parse(await popup.locator('#diagnostics').textContent()).transport.detail;
+  assert.equal((await detail()).relayAlive,true);
+  assert.equal((await detail()).hookReady,false);
+  assert.match(await popup.locator('#explanation').textContent(),/reload this tab after the call/);
+  assert.equal(await popup.locator('#reload').isVisible(),false);
+  await meeting.route(meeting.url(), route => route.fulfill({contentType:'text/html',
+    body:'<script>Object.defineProperty(window,"RTCPeerConnection",{writable:false})</script>'}));
+  await meeting.reload();
+  await meeting.waitForFunction(()=>Object.hasOwn(window,'__cassiniPageHook'));
+  await connectReceiveSlots(meeting,peer,[[440]]);
+  await popup.waitForFunction(async tabId=>{
+    const s=await chrome.runtime.sendMessage({target:'background',type:'status',tabId});
+    return s.tabEvidence?.transport.page==='ready' && s.tabEvidence.callEvidence.state==='active';
+  },tabId);
+  await popup.getByRole('heading',{name:'Interactive media session detected'}).waitFor();
+  assert.equal((await detail()).hookReady,true);
+  await meeting.evaluate(()=>topologyPeer.close());
+  assert.equal((await enable(false))?.error,undefined);
+  console.log('PASS late opt-in guidance and detection on the next document');
   // A local response on an HTTPS fixture origin exercises the actual built-in
   // Talk path matcher without opt-in, an audible update, or a fresh popup check.
   const talk = await context.newPage();

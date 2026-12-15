@@ -2491,6 +2491,11 @@ separate-track capture with local audio enabled, the popup notes when the
 browser has opened other tracks but no microphone track yet. This observation
 is local to the popup and says nothing about desktop microphone capture.
 
+In extension 0.2.52 an unavailable hook on a user-enabled site suggests a
+one-time manual tab refresh after the call if detection was just enabled.
+The popup never refreshes the tab itself. Its diagnostic details report the
+selected tab's frame count and main-frame connection state without page content.
+
 The current worker does not emit `reloadRequired` or handle the legacy
 `reloadMeetingTab` popup action. An incompatible hook reports `unavailable`.
 
