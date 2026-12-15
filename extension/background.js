@@ -417,6 +417,9 @@ function popupTabStatus(tabId) {
     message:starting ? "Preparing browser capture." : "No browser capture is active for this tab."};
   const request = popupRecordRequest(tabId);
   return {...value, tabId, starting, audioBlocked:!!session?.blockedAudioSources?.size, recording:!!session?.ready && !starting, appRecording:appControl.recordAvailability(),
+    // A browser track says nothing about separate desktop microphone capture.
+    ...(session?.mode === "tracks" && session.captureLocal && session.ready && !session.stopping &&
+      session.tracks > 0 && !session.localTrackSeen ? {awaitingBrowserMic:true} : {}),
     ...(request ? {recordRequest:{action:request.action, state:request.state}} : {})};
 }
 const pendingStartRequest = tabId => [...pendingStarts].find(([key,request]) => key === tabId || request.tabId === tabId)?.[1];
@@ -841,6 +844,7 @@ async function forwardPacket(session, packet, documentGeneration) {
     else await session.host.send(packet);
     if (packet.type === "track" && !session.trackIds.has(packet.id)) {
       session.trackIds.add(packet.id);
+      if (packet.kind === "local") session.localTrackSeen = true;
       session.trackSources.set(packet.id, packet.sourceTrackId || packet.id); session.tracks++; session.warning = null; notifyControl();
     }
   } catch (error) {

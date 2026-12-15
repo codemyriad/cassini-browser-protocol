@@ -593,3 +593,31 @@ test('popup Start ignores obsolete relays and a stale listing after an unlisted 
     }
   } finally { app.close(); }
 });
+
+for (const captureLocal of [true,false]) {
+  test(`browser microphone note follows accepted tracks in this tab (captureLocal=${captureLocal})`,async()=>{
+    const app=await setup(3);
+    const page=app.pages[0];
+    const track=async(request,kind)=>{
+      page.onMessage.emit({type:'packet',request,packet:{type:'track',id:kind,kind,sampleRate:48000,channels:1}});
+      await until(()=>page.sent.some(m=>m.type==='ack'&&m.request===request));
+      assert.equal(page.sent.find(m=>m.type==='ack'&&m.request===request).error,undefined);
+    };
+    const read=tabId=>rpc(app,{type:'status',tabId});
+    try {
+      const {popupState}=await import('../popup-state.mjs');
+      const tab={id:2,url:'https://example.test/'};
+      const started=await app.command({type:'command',requestId:'mic',action:'start',mode:'tracks',tabId:2,independent:true,captureLocal});
+      assert.ok(started.ok);
+      assert.equal((await read(2)).awaitingBrowserMic,undefined);
+      await track(1,'remote');
+      assert.equal(popupState(await read(2),tab).note.includes('No browser microphone track yet'),captureLocal);
+      assert.equal((await read(3)).awaitingBrowserMic,undefined);
+      assert.equal(app.api.status().awaitingBrowserMic,undefined);
+      if(captureLocal){
+        await track(2,'local');
+        assert.doesNotMatch(popupState(await read(2),tab).note,/microphone/);
+      }
+    } finally {await app.api.stop();app.close()}
+  });
+}

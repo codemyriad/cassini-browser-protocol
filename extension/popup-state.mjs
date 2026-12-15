@@ -99,7 +99,9 @@ function popupStatus(result, tab, reloadedTabId) {
     description: result.failedSources?.length ? (result.audioBlocked ? 'Click in the meeting page to allow audio. Cassini will retry.' : 'Some browser audio sources have a problem. Check the meeting in Cassini.') :
       result.tracks > 0 ? 'The extension is capturing audio for this tab. Check Cassini for the recording and its saved audio.' :
         'No audio tracks have been reported for this capture yet. Check the meeting in Cassini.',
-    note: result.tracks > 0 ? `${result.tracks} browser audio ${result.tracks === 1 ? 'track' : 'tracks'} · stop here or in Cassini` : 'Waiting for browser audio tracks'};
+    note: result.tracks > 0 ? `${result.tracks} browser audio ${result.tracks === 1 ? 'track' : 'tracks'} · stop here or in Cassini` +
+      (result.awaitingBrowserMic ? ' · No browser microphone track yet. Check microphone recording in Cassini.' : '') :
+      'Waiting for browser audio tracks'};
   const sourcedRow = health?.tabs?.find(item => item.tabId === tab.id);
   if (reloadedTabId === tab.id && !sourcedRow) return {...view, title: 'Tab reloaded · rejoin your call',
     description: 'Waiting for fresh meeting sources. Reloading does not confirm that audio is available.'};
