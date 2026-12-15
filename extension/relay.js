@@ -223,9 +223,15 @@
         if (packet.type === "audio") {
           if (!(packet.pcm instanceof ArrayBuffer) || packet.pcm.byteLength > 294912) throw new RangeError();
           const bytes = new Uint8Array(packet.pcm);
+          // Base64 needs no JSON escapes. Count its length without serializing the audio again.
+          const encodedLength = 4 * Math.ceil(bytes.length / 3);
+          if (JSON.stringify({...packet, pcm:""}).length + encodedLength > 400000) throw new RangeError();
           let text = "";
           for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
           packet.pcm = btoa(text);
+        } else if (JSON.stringify(packet).length > 400000) {
+          // Metadata still crosses a JSON port. Refuse it before queuing a request.
+          throw new RangeError();
         }
       } catch {
         control({type:"ack", token, request, error:"Audio packet exceeds the transport limit.", code:"invalid", scope:"source"});

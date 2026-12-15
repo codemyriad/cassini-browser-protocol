@@ -314,3 +314,23 @@ test('unverified outgoing audio explains the missing microphone provenance local
  assert.equal(view.title,'Interactive session is unverified');
  assert.match(view.description,/could not verify its microphone source/);
 });
+
+test('calls-v2 explains withheld access only for an enabled, unreachable meeting site',async()=>{
+  const {popupState}=await state;
+  const result=status([],{siteAccess:false,siteEnabled:true,appRecording:'available',
+    tabEvidence:{tabId:7,transport:{page:'unavailable'},callEvidence:{state:'inactive'}}});
+  for(const tabs of [[],[{tabId:7,state:'unavailable'}]]){
+    result.browserHealth.tabs=tabs;
+    const view=popupState(result,tab);
+    assert.equal(view.title,'Allow Cassini on this site');
+    assert.equal(view.reloadTabId,null);
+    assert.equal(view.record.enabled,false);
+    assert.match(view.record.hint,/site access/);
+  }
+  for(const change of [{siteEnabled:false},{siteAccess:undefined},{siteAccess:true},
+    {browserHealth:{tabs:[{tabId:7,state:'ready'}]}},{tabEvidence:{...result.tabEvidence,tabId:8}}])
+    assert.doesNotMatch(popupState({...result,...change},tab).title,/Allow Cassini/);
+  const recording=popupState({...result,tabId:7,recording:true,tracks:1},tab);
+  assert.equal(recording.title,'Browser capture is active');
+  assert.equal(recording.record.action,'stop');
+});

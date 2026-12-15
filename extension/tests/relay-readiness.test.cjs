@@ -133,3 +133,26 @@ test('a disconnect after packet-send invalidation preserves the relay cleanup de
   for (const handlers of f.handlers.values()) assert.equal(handlers.size, 0);
   assert.equal(f.timers.size, 0);
 });
+
+test('oversized and cyclic metadata are refused without losing the next packet',()=>{
+  const f=relay(),port=f.ports[0];
+  port.onMessage.emit({type:'relayHello',protocol:1,instanceId:'current'});
+  f.page({type:'hookReady',protocol:1,revision:5,instanceId:'current'});
+  port.onMessage.emit({type:'start',token:'capture'});
+  const send=(request,packet)=>f.page({type:'packet',token:'capture',request,packet});
+  const cyclic={type:'trackEnd'};
+  cyclic.loop=cyclic;
+  const before=port.sent.length;
+  send(1,{type:'sources',discoveredSources:[{label:'x'.repeat(400000)}]});
+  send(2,cyclic);
+  send(3,{type:'audio',pcm:new ArrayBuffer(240000),extra:'x'.repeat(80000)});
+  assert.equal(port.sent.length,before);
+  assert.deepEqual(f.controls.filter(m=>m.type==='ack').map(m=>[m.request,m.token,m.code,m.scope]),
+    [[1,'capture','invalid','source'],[2,'capture','invalid','source'],[3,'capture','invalid','source']]);
+  const boundary={type:'sources',discoveredSources:[],extra:''};
+  boundary.extra='x'.repeat(400000-JSON.stringify(boundary).length);
+  send(4,boundary);
+  assert.equal(port.sent.at(-1).request,4);
+  send(5,{type:'audio',pcm:new ArrayBuffer(240000)});
+  assert.equal(port.sent.at(-1).packet.pcm.length,320000);
+});

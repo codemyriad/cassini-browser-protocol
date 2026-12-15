@@ -24,6 +24,7 @@ try {
     window.fixture = {requests:[], copies:[], tab:{id:7,title:'Generated meeting <script>',url:'https://example.test/call/private'},
       status:{browserHealth:{extensionVersion:'0.2.20',nativeControl:'connected',worker:'ready',filesOk:true,tabs:[]}}};
     window.chrome = {
+      permissions:{async contains({origins}){fixture.origins=origins;return fixture.siteAccess}},
       tabs:{async query(){return [fixture.tab]}},
       runtime:{connect(){const listeners=[];const port={onMessage:{addListener:fn=>listeners.push(fn)},onDisconnect:{addListener(){}}};
         (fixture.ports??=[]).push(port);fixture.push=()=>listeners.forEach(fn=>fn({type:'changed'}));return port},
@@ -67,6 +68,21 @@ try {
   // Without an opted-in app, Start is visible but disabled and says why.
   assert.equal(await page.locator('#record').isDisabled(),true);
   assert.match(await page.locator('#record-hint').textContent(),/cannot start recordings from the browser/);
+  await page.evaluate(()=>{
+    fixture.siteAccess=false;
+    fixture.status.siteEnabled=true;
+    fixture.status.tabEvidence={tabId:7,transport:{page:'unavailable'},callEvidence:{state:'inactive'}};
+  });
+  await page.getByRole('heading',{name:'Allow Cassini on this site'}).waitFor();
+  assert.deepEqual(await evaluate(()=>fixture.origins),['https://example.test/*']);
+  assert.equal(await page.locator('#reload').isVisible(),false);
+  assert.equal(await page.locator('#record').isDisabled(),true);
+  await page.evaluate(()=>{
+    fixture.siteAccess=true;
+    delete fixture.status.siteEnabled;
+    delete fixture.status.tabEvidence;
+  });
+  await page.getByRole('heading',{name:'No meeting sources detected'}).waitFor();
   await recordFlow(page);
   await page.evaluate(()=>fixture.status.browserHealth.tabs=[{tabId:3,state:'reloadRequired'},{tabId:7,state:'ready'}]);
   await page.getByRole('heading',{name:'Meeting sources detected',exact:true}).waitFor();
