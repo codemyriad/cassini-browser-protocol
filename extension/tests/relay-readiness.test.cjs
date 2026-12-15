@@ -99,7 +99,7 @@ test('only Start publishes capture URLs and oversized requests receive a source 
   assert.ok(f.controls.every(m=>!('moduleURL' in m)&&!('workletURL' in m)));
   port.onMessage.emit({type:'start',token:'capture'});
   assert.match(f.controls.at(-1).moduleURL,/capture\.js$/);
-  f.page({type:'packet',token:'capture',request:7,packet:{type:'audio',pcm:new ArrayBuffer(400000)}});
+  f.page({type:'packet',token:'capture',request:7,packet:{type:'audio',id:'a',sequence:0,offsetMs:0,pcm:new ArrayBuffer(400000)}});
   const ack=f.controls.at(-1);
   assert.equal(ack.type,'ack');assert.equal(ack.request,7);assert.equal(ack.scope,'source');
   assert.equal(ack.token,'capture');assert.equal('moduleURL' in ack,false);
@@ -145,7 +145,7 @@ test('oversized and cyclic metadata are refused without losing the next packet',
   const before=port.sent.length;
   send(1,{type:'sources',discoveredSources:[{label:'x'.repeat(400000)}]});
   send(2,cyclic);
-  send(3,{type:'audio',pcm:new ArrayBuffer(240000),extra:'x'.repeat(80000)});
+  send(3,{type:'audio',id:'a',sequence:0,offsetMs:0,pcm:new ArrayBuffer(240000),extra:'x'.repeat(80000)});
   assert.equal(port.sent.length,before);
   assert.deepEqual(f.controls.filter(m=>m.type==='ack').map(m=>[m.request,m.token,m.code,m.scope]),
     [[1,'capture','invalid','source'],[2,'capture','invalid','source'],[3,'capture','invalid','source']]);
@@ -153,6 +153,6 @@ test('oversized and cyclic metadata are refused without losing the next packet',
   boundary.extra='x'.repeat(400000-JSON.stringify(boundary).length);
   send(4,boundary);
   assert.equal(port.sent.at(-1).request,4);
-  send(5,{type:'audio',pcm:new ArrayBuffer(240000)});
+  send(5,{type:'audio',id:'a',sequence:0,offsetMs:0,pcm:new ArrayBuffer(240000)});
   assert.equal(port.sent.at(-1).packet.pcm.length,320000);
 });

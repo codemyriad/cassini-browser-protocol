@@ -2485,6 +2485,12 @@ If the control connection changes during lookup, the click fails locally with
 `appUnavailable`. If the call or main document changes before publication,
 the worker refuses the stale request with `gone` instead of sending it to the app.
 
+In extension 0.2.51 the popup explains withheld site access when an enabled
+meeting site is unreachable and Chrome reports missing permission. During
+separate-track capture with local audio enabled, the popup notes when the
+browser has opened other tracks but no microphone track yet. This observation
+is local to the popup and says nothing about desktop microphone capture.
+
 The current worker does not emit `reloadRequired` or handle the legacy
 `reloadMeetingTab` popup action. An incompatible hook reports `unavailable`.
 

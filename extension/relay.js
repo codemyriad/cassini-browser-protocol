@@ -223,9 +223,11 @@
         if (packet.type === "audio") {
           if (!(packet.pcm instanceof ArrayBuffer) || packet.pcm.byteLength > 294912) throw new RangeError();
           const bytes = new Uint8Array(packet.pcm);
-          // Base64 needs no JSON escapes. Count its length without serializing the audio again.
-          const encodedLength = 4 * Math.ceil(bytes.length / 3);
-          if (JSON.stringify({...packet, pcm:""}).length + encodedLength > 400000) throw new RangeError();
+          // At most 393216 Base64 characters plus a 200-character ID (1200
+          // escaped) and two numbers. Keep JSON size checks off the audio path.
+          if (typeof packet.id !== "string" || packet.id.length > 200 ||
+              !Number.isSafeInteger(packet.sequence) || !Number.isFinite(packet.offsetMs) ||
+              Object.keys(packet).length !== 5) throw new RangeError();
           let text = "";
           for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
           packet.pcm = btoa(text);
