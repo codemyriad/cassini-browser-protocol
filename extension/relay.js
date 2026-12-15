@@ -200,7 +200,9 @@
         const callId = event.data.callId;
         if (callId !== null && (typeof callId !== "string" || !callId || utf8ByteLength(callId) > 200)) return;
         heard = !!callId;
-        send({type, sourceCount, heard, callId});
+        const {peers, connected, audioReceivers} = event.data.counts || {};
+        const validCounts = [peers, connected, audioReceivers].every(n => Number.isInteger(n) && n >= 0 && n <= 4096);
+        send({type, sourceCount, heard, callId, ...(validCounts ? {counts:{peers, connected, audioReceivers}} : {})});
       }
       return;
     }

@@ -115,6 +115,9 @@ function popupStatus(result, tab, reloadedTabId) {
     description: 'The extension is checking whether it can reach this meeting’s audio sources. Recording is not confirmed.'};
   if (result?.tabEvidence?.tabId === tab.id) {
     const evidence = tabEvidenceView(result,tab.id);
+    if (evidence.callEvidence.state === 'inactive' && result.siteEnabled && !result.builtin)
+      return {...view, title:'No call detected',
+        description:'Cassini hasn’t detected incoming call audio on this site. If you’re in a call, whole-tab recording captures playback only.'};
     if (evidence.callEvidence.state === 'inactive') return {...view, title: 'No call in progress',
       description: 'The call on this tab has ended or has not started. Join a call and it will be detected here.'};
     if (evidence.callEvidence.state === 'unknown' && evidence.transport.documentStart === false && sourcedRow?.state === 'ready') return {...view, tone: 'warning', reloadTabId: tab.id,

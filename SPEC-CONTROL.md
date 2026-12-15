@@ -2495,6 +2495,9 @@ In extension 0.2.52 an unavailable hook on a user-enabled site suggests a
 one-time manual tab refresh after the call if detection was just enabled.
 The popup never refreshes the tab itself. Its diagnostic details report the
 selected tab's frame count and main-frame connection state without page content.
+Frames reporting discovery counts contribute totals for observed peers, connected
+peers and audio receivers on connected peers. Missing counts remain absent.
+These popup diagnostics do not affect call detection or go to the native host.
 
 The current worker does not emit `reloadRequired` or handle the legacy
 `reloadMeetingTab` popup action. An incompatible hook reports `unavailable`.

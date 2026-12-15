@@ -9,6 +9,8 @@ function transportDetail(value) {
   if (!value || typeof value !== 'object') return null;
   return {frames: count(value.frames), main: flag(value.main), obsolete: flag(value.obsolete), relayAlive: flag(value.relayAlive),
     hookReady: flag(value.hookReady), checking: flag(value.checking),
+    ...(count(value.observedFrames) ? {observedFrames:count(value.observedFrames), peers:count(value.peers),
+      connectedPeers:count(value.connectedPeers), audioReceivers:count(value.audioReceivers)} : {}),
     sources: Number.isSafeInteger(value.sources) && value.sources >= 0 && value.sources <= 64 ? value.sources : null, nativeVerified: flag(value.nativeVerified),
     pageState: member(value.pageState, ['present','navigating','closed'], null),
     repair: member(value.repair, ['busy','live','connected','relay-only','none','failed'], null)};

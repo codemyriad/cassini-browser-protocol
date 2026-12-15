@@ -79,6 +79,13 @@ try {
     body:'<script>Object.defineProperty(window,"RTCPeerConnection",{writable:false})</script>'}));
   await meeting.reload();
   await meeting.waitForFunction(()=>Object.hasOwn(window,'__cassiniPageHook'));
+  await popup.getByRole('heading',{name:'No call detected',exact:true}).waitFor();
+  await meeting.evaluate(()=>{window.dataPeer=new RTCPeerConnection();dataPeer.createDataChannel('test')});
+  await popup.waitForFunction(()=>JSON.parse(document.querySelector('#diagnostics').textContent).transport.detail?.peers===1);
+  assert.equal((await detail()).connectedPeers,0);
+  assert.equal((await detail()).audioReceivers,0);
+  assert.equal((await state()).tabEvidence.callEvidence.state,'inactive');
+  await meeting.evaluate(()=>dataPeer.close());
   await connectReceiveSlots(meeting,peer,[[440]]);
   await popup.waitForFunction(async tabId=>{
     const s=await chrome.runtime.sendMessage({target:'background',type:'status',tabId});
@@ -86,6 +93,8 @@ try {
   },tabId);
   await popup.getByRole('heading',{name:'Interactive media session detected'}).waitFor();
   assert.equal((await detail()).hookReady,true);
+  assert.equal((await detail()).connectedPeers,1);
+  assert.equal((await detail()).audioReceivers,1);
   await meeting.evaluate(()=>topologyPeer.close());
   assert.equal((await enable(false))?.error,undefined);
   console.log('PASS late opt-in guidance and detection on the next document');

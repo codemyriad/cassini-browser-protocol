@@ -935,6 +935,11 @@ chrome.runtime.onConnect.addListener(port => {
       if (!frame.relayAlive || frame.obsolete || pageState(frame.tabId) === "closed") return;
       if (!Number.isInteger(message.sourceCount) || message.sourceCount < 0 || message.sourceCount > 64 ||
           (message.callId != null && !validToken(message.callId))) return;
+      frame.counts = message.counts;
+      if (message.counts && !message.callId && !frame.callId && frame.sourceCount === message.sourceCount) {
+        notifyPopups();
+        return;
+      }
       frame.sourceCount = message.sourceCount;
       frame.callId = message.callId || undefined;
       refreshCall(frame.tabId); notifyControl();
@@ -1049,9 +1054,14 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         result.site = siteKey(tab?.url);
         result.siteEnabled = !!site;
         result.builtin = !!site?.id;
+        const tabFrames = [...frames].filter(f => f.tabId === message.tabId && !f.obsolete);
+        const observed = tabFrames.filter(f => relayReady(f) && f.counts);
+        const total = key => Math.min(4096, observed.reduce((n,f) => n + f.counts[key], 0));
         result.tabEvidence = {tabId:message.tabId, transport:{
           page:frame && relayReady(frame) ? "ready" : "unavailable",
-          detail:{frames:[...frames].filter(f => f.tabId === message.tabId && !f.obsolete).length,
+          detail:{frames:tabFrames.length,
+            ...(observed.length ? {observedFrames:observed.length, peers:total("peers"),
+              connectedPeers:total("connected"), audioReceivers:total("audioReceivers")} : {}),
             main:!!frame, relayAlive:!!frame?.relayAlive, hookReady:!!frame?.hookReady,
             checking:!!frame?.checking, sources:frame?.sourceCount, pageState:pageState(message.tabId)}
         },

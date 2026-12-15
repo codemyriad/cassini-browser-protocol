@@ -458,18 +458,21 @@
       return track;
     };
   }
-  let callId = null, closeTimer = null, lastCount = -1, lastCall = null;
+  let callId = null, closeTimer = null, lastCount = -1, lastCall = null, lastPeers = null;
   let channel = null;
   const connected = pc => pc.connectionState === "connected" && !closed(pc);
   const observedTracks = new WeakSet();
   function discover(force = false) {
     if (detached) return;
     const tracks = new Set();
+    let connectedCount = 0, audioReceivers = 0;
     for (const pc of peers) {
       if (closed(pc)) { retirePeer(pc); continue; }
       if (!connected(pc)) continue;
+      connectedCount++;
       for (const slot of getTransceivers(pc)) {
         const track = slot.receiver?.track;
+        if (track?.kind === "audio") audioReceivers++;
         if (!["recvonly", "sendrecv"].includes(slot.currentDirection) || track?.kind !== "audio" || track.readyState !== "live") continue;
         tracks.add(track);
         if (!observedTracks.has(track)) {
@@ -485,9 +488,13 @@
       if (!peers.size) { callId = null; discover(); }
     }, 2000);
     const sourceCount = Math.min(64, tracks.size);
-    if (force || sourceCount !== lastCount || callId !== lastCall) {
-      lastCount = sourceCount; lastCall = callId;
-      channel?.postMessage({type:"discovery", sourceCount, callId});
+    // Reuse discovery's existing scan. These counts never qualify a call.
+    const counts = {peers:Math.min(peers.size,4096), connected:Math.min(connectedCount,4096),
+      audioReceivers:Math.min(audioReceivers,4096)};
+    if (force || sourceCount !== lastCount || callId !== lastCall || counts.peers !== lastPeers?.peers ||
+        counts.connected !== lastPeers?.connected || counts.audioReceivers !== lastPeers?.audioReceivers) {
+      lastCount = sourceCount; lastCall = callId; lastPeers = counts;
+      channel?.postMessage({type:"discovery", sourceCount, callId, counts});
     }
   }
   function remember(pc) {

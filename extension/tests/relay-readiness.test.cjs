@@ -156,3 +156,15 @@ test('oversized and cyclic metadata are refused without losing the next packet',
   send(5,{type:'audio',id:'a',sequence:0,offsetMs:0,pcm:new ArrayBuffer(240000)});
   assert.equal(port.sent.at(-1).packet.pcm.length,320000);
 });
+
+test('discovery only relays bounded peer counts and excludes page details',()=>{
+  const f=relay(),port=f.ports[0];
+  const send=counts=>f.page({type:'discovery',sourceCount:0,callId:null,counts});
+  send({peers:3,connected:1,audioReceivers:0,title:'secret'});
+  assert.deepEqual(JSON.parse(JSON.stringify(port.sent.at(-1).counts)),{peers:3,connected:1,audioReceivers:0});
+  for(const peers of [4097,-1,0.5,'secret',null]){
+    send({peers,connected:0,audioReceivers:0});
+    assert.equal(port.sent.at(-1).counts,undefined);
+    assert.equal(port.sent.at(-1).callId,null);
+  }
+});
