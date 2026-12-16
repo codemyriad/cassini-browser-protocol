@@ -1065,7 +1065,7 @@ try {
           assert.equal(actualSlot.sender?.webAudioDestNodeId ?? null, expectedSlot.sender?.webAudioDestNodeId ?? null, `${name}: slot ${sIndex} destNodeId`);
         });
 
-        await regCaller.waitForFunction(() => globalThis.__zirmetoPageHook?.revision >= 5);
+        await regCaller.waitForFunction(() => globalThis.__cassiniPageHook?.revision >= 5);
         const regTabId = await worker.evaluate(
           async targetUrl => (await chrome.tabs.query({})).find(tab => tab.url === targetUrl).id,
           regCallerUrl
@@ -1230,7 +1230,7 @@ try {
       assert.equal(dumpedNeg.webAudioGraphs[0].outputTrackOrigin, 'synthetic');
       assert.equal(dumpedNeg.peers[0].transceivers[0].sender.lineage, 'webaudio-synthetic');
 
-      await negCaller.waitForFunction(() => globalThis.__zirmetoPageHook?.revision >= 5);
+      await negCaller.waitForFunction(() => globalThis.__cassiniPageHook?.revision >= 5);
       const negTabId = await worker.evaluate(
         async targetUrl => (await chrome.tabs.query({})).find(tab => tab.url === targetUrl).id,
         negCallerUrl

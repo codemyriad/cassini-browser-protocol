@@ -39,7 +39,7 @@ async function scenario(name,{room,enableLate,expected,roster}){
     await meeting.waitForFunction(()=>[...document.querySelectorAll('audio,video')].some(element=>
      element.srcObject?.getAudioTracks?.().some(track=>track.readyState==='live')));
     await enableFixtureSite(context,id,room);
-    await meeting.waitForFunction(()=>Object.hasOwn(window,'__zirmetoPageHook'));
+    await meeting.waitForFunction(()=>Object.hasOwn(window,'__cassiniPageHook'));
    }
   }
   // Wait for explicit collector readiness (and Talk's rendered participant cards when expected)

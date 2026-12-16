@@ -2,7 +2,7 @@
 
 Run `git ls-files | grep -i cassini` (no paths) and `git grep -inI cassini`.
 The inventory below covers every matching line outside this file. All matches
-in this file are explicit migration instructions or search terms. Archive them
+in this file are migration notes, compatibility names or search terms. Archive them
 with the migration record when the last dependency retires.
 
 ## Pairing and session compatibility
@@ -15,6 +15,14 @@ Silvio owns desktop compatibility. Keep the public key and ID
 | `extension/app-control.js` 4, `extension/background.js` 351, `conformance/control/host-names.json` 3, `SPEC-CONTROL.md` 21 | Legacy capture and control names for older desktops. Remove fallback after those desktops retire. Keep desktop dual registration until the old extension retires. |
 | `SPEC.md` 42 | Two pre-release com-domain names identify installer-owned manifests eligible for cleanup. Remove when those builds no longer require cleanup. |
 | `extension/background.js` 6–8, `extension/tests/support/session-keys.cjs` 2, `SPEC-CONTROL.md` 445 and 1041 | Recovery, first-session alias and retry budget storage keys. Change together only with a versioned recovery migration and updated restart tests. |
+| `extension/page-hook.js` 6, 593, 862 | `__cassiniPageHook` guards against wrapping WebRTC twice. Retain until a versioned migration preserves live peers across updates from every supported hook. |
+| `extension/relay.js` 4, 58 | `__cassiniRelay` identifies the existing isolated relay for reuse or retirement. Change only when the migration handles existing relays. |
+| `extension/page-hook.js` 580, 587, `extension/relay.js` 68 | `cassini-port` connects the replacement relay to the live page hook. Retire only when no supported live hook needs this event. |
+| `extension/page-hook.js` 863, `extension/relay.js` 144 | `cassini-hook-installed` signals hook installation to the relay. Retire only when no supported hook or relay needs this event. |
+| `tests/extension-reload.mjs` 215–218, 236, 243 | Pin the four 0.2.50 names and check revision-5 hook identity through an update. Retire this fixture only when upgrades from that generation are unsupported. |
+| `scenarios/nextcloud-talk.mjs` 82, `tests/challenge-frames.mjs` 75, 103, `tests/meeting-site-scope.mjs` 38, 49, 63, 74, 77, `tests/nextcloud-popup-open.mjs` 42, `tests/platform-topology-replay.mjs` 1068, 1233, `tests/webaudio-capture.mjs` 111, 133 | Hook presence and revision checks. Update with the hook guard migration. |
+| `extension/tests/relay-readiness.test.cjs` 37, 69, 74, `tests/rtc-evidence-observations.mjs` 226, 235 | Installation event and relay lifecycle probes. Update with the corresponding event or relay migration. |
+| `tests/call-generation.mjs` 53, `tests/product-topologies.mjs` 44, `tests/rtc-evidence-pipelines.mjs` 110 | Test channels use the port event. Switch with the live hook transport. |
 | `scenarios/live-folder.mjs` 232, `conformance/live-folder/README.md` 111, `conformance/live-folder/scenario.json` 61, `TESTING.md` 240 | The driver reads the session key to prove capture identity. Switch with that migration. |
 | `conformance/session-events/ORIGIN.md` 3 | Original coordination tree and commit receipt. Preserve with the historical fixture. |
 

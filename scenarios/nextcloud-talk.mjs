@@ -79,7 +79,7 @@ export async function joinNextcloudTalk(page, {url, name, muted=false}) {
 export async function talkMediaState(page) {
   return page.evaluate(()=>({
     version:globalThis.OC?.config?.versionstring || globalThis.OC?.config?.version || null,
-    hook:globalThis.__zirmetoPageHook || null,
+    hook:globalThis.__cassiniPageHook || null,
     discovery:(globalThis.zirmetoTalkDiscovery || []).slice(-5),
     // Janus can reuse the string ID 'janus0' across different receivers.
     // Count actual track objects, as the bookmarklet does, rather than IDs.

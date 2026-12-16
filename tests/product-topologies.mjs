@@ -41,7 +41,7 @@ async function start(page, packets, errors) {
     window.fixtureStopped = false; window.fixtureReady = false;
     const channel = new MessageChannel();
     window.fixturePort = channel.port1;
-    window.dispatchEvent(new MessageEvent('zirmeto-port',{ports:[channel.port2]}));
+    window.dispatchEvent(new MessageEvent('cassini-port',{ports:[channel.port2]}));
     fixturePort.onmessage = async event => {
       const message = event.data;
       if (message.type === 'packet') {

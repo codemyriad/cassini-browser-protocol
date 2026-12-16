@@ -75,32 +75,35 @@ try {
   const tabId = await worker.evaluate(async url => (await chrome.tabs.query({})).find(tab => tab.url === url).id, url);
   const initialBridge = await worker.evaluate(tabId => chrome.tabs.sendMessage(tabId, {type:'zirmeto-connect'}), tabId);
   assert.equal(initialBridge.connected,true);
-  await worker.evaluate(() => { globalThis.fixtureOldWorker = true; });
   const manager = await context.newPage();
   await manager.goto('chrome://extensions/');
   await manager.evaluate(() => chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode:true}));
-  await manager.evaluate(id => new Promise((resolve, reject) => {
-    chrome.developerPrivate.reload(id, {failQuietly:false}, () => {
-      chrome.runtime.lastError ? reject(Error(chrome.runtime.lastError.message)) : resolve();
-    });
-  }), id);
-  async function reloadExtension() {
-    await manager.evaluate(id => new Promise((resolve,reject) => chrome.developerPrivate.reload(id,{failQuietly:false},()=>{
-      chrome.runtime.lastError ? reject(Error(chrome.runtime.lastError.message)) : resolve();
-    })),id);
-    return openPopupForTab(context, id, tabId);
+  async function reloadExtension(target = tabId) {
+    // The reload callback can run before Chromium allows popup navigation.
+    // Wait for the extension to load before touching its worker or popup.
+    await manager.evaluate(id => {
+      const api = chrome.developerPrivate;
+      globalThis.fixtureLoaded = false;
+      function loaded(event) {
+        if (event.item_id !== id || event.event_type !== 'LOADED') return;
+        api.onItemStateChanged.removeListener(loaded);
+        globalThis.fixtureLoaded = true;
+      }
+      api.onItemStateChanged.addListener(loaded);
+      return new Promise((resolve,reject) => api.reload(id,{failQuietly:false},()=>{
+        chrome.runtime.lastError ? reject(Error(chrome.runtime.lastError.message)) : resolve();
+      }));
+    },id);
+    await manager.waitForFunction(() => globalThis.fixtureLoaded,null,{timeout:15000});
+    return openPopupForTab(context, id, target);
   }
-  const popup = await openPopupForTab(context, id, tabId);
-  // Playwright retains the Worker object across an MV3 context restart.
-  // Observe the new JS realm rather than waiting for a second worker event.
-  const deadline = Date.now() + 15000;
-  let fresh;
-  while (!fresh) {
+  await worker.evaluate(() => { globalThis.fixtureOldWorker = true; });
+  const popup = await reloadExtension();
+  // Playwright may reuse the Worker object across an MV3 context restart.
+  const fresh = await observed(async () => {
     const candidate = context.serviceWorkers().find(item => new URL(item.url()).host === id);
-    if (candidate && await candidate.evaluate(() => globalThis.fixtureOldWorker !== true).catch(() => false)) fresh = candidate;
-    assert.ok(Date.now() < deadline, 'replacement extension worker realm did not start');
-    if (!fresh) await new Promise(resolve => setTimeout(resolve, 25));
-  }
+    return candidate && await candidate.evaluate(() => globalThis.fixtureOldWorker !== true).catch(() => false) && candidate;
+  }, 'replacement extension worker realm');
   assert.equal(new URL(fresh.url()).host, id);
   await meeting.getByRole('button', {name:'Join'}).click();
   await connectReceiveSlots(meeting, peer, [[880]]);
@@ -202,11 +205,49 @@ try {
   assert.deepEqual(pageErrors, []);
   console.log('PASS unpacked extension reload: persistent meeting hook, versioned relay readiness, non-silent remote PCM reaches the replacement worker');
   console.log('PASS reload during active recording: single context close, drained hook readiness, same meeting records again without page errors');
+  // Pin the 0.2.50 page boundary independently of the current build. Keep
+  // worker messages current so only the in-page compatibility is under test.
+  const hookPath = path.join(extension,'page-hook.js');
+  const relayPath = path.join(extension,'relay.js');
+  const compatibleHook = await readFile(hookPath,'utf8');
+  const compatibleRelay = await readFile(relayPath,'utf8');
+  function previousNames(source) {
+    return source.replaceAll('__zirmetoPageHook', '__cassiniPageHook')
+      .replaceAll('__zirmetoRelay', '__cassiniRelay')
+      .replaceAll('zirmeto-port', 'cassini-port')
+      .replaceAll('zirmeto-hook-installed', 'cassini-hook-installed');
+  }
+  await writeFile(hookPath,previousNames(compatibleHook));
+  await writeFile(relayPath,previousNames(compatibleRelay));
+  await writeFile(manifestPath,JSON.stringify({...manifest,version:'0.2.50'}));
+  await reloadExtension();
+  const live = await context.newPage(), livePeer = await context.newPage();
+  await live.goto(url+'live'); await livePeer.goto(url+'live-peer');
+  await live.getByRole('button',{name:'Join'}).click();
+  await connectReceiveSlots(live,livePeer,[[770]]);
+  const before = await openPopupForTab(context,id,live.url());
+  const liveId = await before.evaluate(async url => (await chrome.tabs.query({})).find(tab=>tab.url===url).id,live.url());
+  const waitForCall = (popup,version) => observed(() => popup.evaluate(async ({liveId,version}) => {
+    const status = await chrome.runtime.sendMessage({target:'background',type:'status',tabId:liveId});
+    return chrome.runtime.getManifest().version === version && status.tabEvidence?.callEvidence.state === 'active';
+  }, {liveId,version}), 'active meeting on '+version);
+  await waitForCall(before,'0.2.50');
+  const original = await live.evaluateHandle(() => ({
+    hook:window.__cassiniPageHook, peer:RTCPeerConnection, stats:RTCPeerConnection.prototype.getStats
+  }));
+  assert.equal(await original.evaluate(saved => saved.hook?.revision),5);
+  await writeFile(hookPath,compatibleHook);
+  await writeFile(relayPath,compatibleRelay);
+  await writeFile(manifestPath,JSON.stringify(manifest));
+  await waitForCall(await reloadExtension(liveId),manifest.version);
+  assert.ok(await live.evaluate(saved => saved.hook === window.__cassiniPageHook &&
+    saved.peer === RTCPeerConnection && saved.stats === RTCPeerConnection.prototype.getStats,
+    original), 'update must preserve the original hook and WebRTC wrappers');
+  await live.close(); await livePeer.close();
+  console.log('PASS 0.2.50 upgrade: live call stays active with one revision-5 hook');
   // Upgrade a page whose MAIN hook predates the readiness protocol. Install a
   // no-handshake hook only in the disposable unpacked copy, then replace the
   // extension again. Reinjection must not wrap that live hook a second time.
-  const hookPath = path.join(extension,'page-hook.js');
-  const compatibleHook = await readFile(hookPath,'utf8');
   const legacyHook = compatibleHook.replace('message.protocol === 1', 'message.protocol === 0');
   assert.notEqual(legacyHook,compatibleHook);
   await writeFile(hookPath,legacyHook);

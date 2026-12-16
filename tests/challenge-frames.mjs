@@ -72,7 +72,7 @@ try {
   const pc=RTCPeerConnection.prototype,node=AudioNode.prototype,context=(globalThis.AudioContext||globalThis.webkitAudioContext).prototype;
   return {
    collector:Object.getOwnPropertyDescriptor(globalThis,'__zirmetoCallEvidenceV1')!==undefined,
-   hook:Object.getOwnPropertyDescriptor(globalThis,'__zirmetoPageHook')!==undefined,
+   hook:Object.getOwnPropertyDescriptor(globalThis,'__cassiniPageHook')!==undefined,
    streamThen:Object.getOwnPropertyDescriptor(MediaStream.prototype,'then')!==undefined,
    statsThen:Object.getOwnPropertyDescriptor(RTCStatsReport.prototype,'then')!==undefined,
    nativeFunctions:[pc.createOffer,pc.setRemoteDescription,pc.getStats,pc.close,node.connect,node.disconnect,
@@ -100,7 +100,7 @@ try {
  for(const url of tampered){
   await page.goto(url);
   assert.deepEqual(await page.evaluate(()=>({
-   marked:Object.hasOwn(globalThis,'__zirmetoPageHook'),
+   marked:Object.hasOwn(globalThis,'__cassiniPageHook'),
    evidence:globalThis.__zirmetoCallEvidenceV1?.read() ?? null,
    accessorReads:globalThis.fixtureReads??0
   })),{marked:false,evidence:null,accessorReads:0});

@@ -223,7 +223,7 @@ try{
       for(const capability of pair)assert.ok(hello.capabilities.includes(capability));
       if(fixture==='repaired-frame-positive-media'){
         await worker.evaluate(async tabId=>{
-          await chrome.scripting.executeScript({target:{tabId,frameIds:[0]},world:'ISOLATED',func:()=>{globalThis.__zirmetoRelay.retire();globalThis.__zirmetoRepairInjection=true;}});
+          await chrome.scripting.executeScript({target:{tabId,frameIds:[0]},world:'ISOLATED',func:()=>{globalThis.__cassiniRelay.retire();globalThis.__zirmetoRepairInjection=true;}});
           await chrome.scripting.executeScript({target:{tabId,frameIds:[0]},world:'ISOLATED',files:['relay.js']});
         },tabId);
       }
@@ -232,7 +232,7 @@ try{
       const published=await packet(worker,{tabId,state:expected,after}).catch(async error=>{
         observation.workerFailure=await worker.evaluate(async tabId=>({
           states:fixturePackets.filter(packet=>packet.type==='callSignals').slice(-5).map(packet=>packet.tabs.map(row=>({tabId:row.tabId,state:row.callEvidence.state}))),
-          isolated:(await chrome.scripting.executeScript({target:{tabId,frameIds:[0]},world:'ISOLATED',func:()=>({repair:globalThis.__zirmetoRepairInjection,valid:globalThis.__zirmetoRelay?.valid(),trusted:globalThis.__zirmetoRelay?.observerDocumentStart})}))[0]?.result
+          isolated:(await chrome.scripting.executeScript({target:{tabId,frameIds:[0]},world:'ISOLATED',func:()=>({repair:globalThis.__zirmetoRepairInjection,valid:globalThis.__cassiniRelay?.valid(),trusted:globalThis.__cassiniRelay?.observerDocumentStart})}))[0]?.result
         }),tabId);throw error;
       });
       if(separatePage){
