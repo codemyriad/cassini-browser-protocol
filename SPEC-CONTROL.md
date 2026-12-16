@@ -1,13 +1,28 @@
 # App/browser control — v1
 
-This separate channel lets Cassini show and record meetings in the browser. It does not
+This separate channel lets Zirmeto show and record meetings in the browser. It does not
 change the audio host, audio SPEC, or the audio vectors. The extension maintains a
-persistent Native Messaging connection to **io.codemyriad.cassini.control**; PCM still
-uses **io.codemyriad.cassini**, one connection per recording. Either host may be missing
+persistent Native Messaging connection to **io.codemyriad.zirmeto.control**; PCM still
+uses **io.codemyriad.zirmeto**, one connection per recording. Either host may be missing
 without breaking the other. Losing control never stops or deletes a recording.
 
 **D-1441:** a connection that configures `calls-v2` follows "Simple call signals" at the
 end of this document, which replaces the call evidence, D74 and D80.3 rules on it.
+
+## D124 host migration
+
+Starting with extension 0.2.51, GNOME and Mac MUST each register both pairs in [the host vector](conformance/control/host-names.json)
+until the old extension retires. Point both names for each channel at the same
+implementation and Library, with the same restricted origin below. Keep the
+extension key and session recovery and budget keys unchanged.
+
+Each channel tries its preferred name first, including on control reconnect.
+Only a missing registration before any reply permits one attempt with
+`io.codemyriad.cassini.control` for control or `io.codemyriad.cassini` for capture.
+The pair shares one retry budget or handshake deadline. Never replay a command,
+start or resume after a refusal, timeout or transport loss. A fresh control hello
+and snapshot report ongoing recordings without opening another audio host.
+Keep fallback until legacy desktop installs retire.
 
 ## Transport and trust
 
@@ -19,9 +34,9 @@ host/broker keeps browser connections distinct: tabId is scoped to one browser/p
 not globally unique. The broker must namespace peers and route commands to the right peer.
 
 A local broker uses a user-only Unix socket (0600 in a 0700 directory; GNOME's default is
-$XDG_RUNTIME_DIR/cassini/browser.sock), or equivalently protected IPC. Validate ownership
+$XDG_RUNTIME_DIR/zirmeto/browser.sock), or equivalently protected IPC. Validate ownership
 and peer identity; do not expose a TCP listener. The IPC mechanism is platform-owned. All hosts follow the lifecycle rules below.
-Conformance uses an isolated socket with NDJSON envelopes and CASSINI_CONTROL_SOCKET;
+Conformance uses an isolated socket with NDJSON envelopes and ZIRMETO_CONTROL_SOCKET;
 a host launcher may adapt its private IPC to this test interface. It must not use or touch
 the user's running app/socket, desktop, tabs, devices or recordings.
 
@@ -64,7 +79,7 @@ append the literal suffix `.start-budget.json` to the full socket path. Keep
 the file user-only (0600) in the endpoint's user-only directory, including
 across socket removal. Other IPC transports must map their common per-user
 endpoint to an equivalently protected persistent record. In conformance all
-launchers derive the file from `CASSINI_CONTROL_SOCKET` by the same suffix
+launchers derive the file from `ZIRMETO_CONTROL_SOCKET` by the same suffix
 rule. Only the endpoint is supplied to clients. Serialize budget updates with
 endpoint election/ownership and atomically replace the complete UTF-8 JSON
 record defined by `schemas/service-start-budget.schema.json`.
@@ -106,7 +121,7 @@ Examples of platform mechanisms (non-normative):
 
 `conformance/control/host-lifecycle-vectors.json` supplies scenarios for GNOME
 and future macOS and Windows hosts. Each case starts with a fresh private
-endpoint (`CASSINI_CONTROL_SOCKET` or platform adapter) and isolated persistent
+endpoint (`ZIRMETO_CONTROL_SOCKET` or platform adapter) and isolated persistent
 state shared by both synthetic installations. Drive the real entry points using
 the indicated logical times in milliseconds. Count admissions before initialization,
 observe endpoint ownership by service **instance** across steps, and instrument
@@ -129,9 +144,9 @@ identities that keep retiring each other, and a service that dies at startup.
 
 `python3 conformance/control/run-service-budget.py LAUNCHER [ARG...]` drives
 these budget cases through a host launcher, one fresh `LAUNCHER service` process
-per attempt. It supplies `CASSINI_CONTROL_SOCKET`, `CASSINI_INSTALLATION`, the
-logical clock `CASSINI_BUDGET_CLOCK_MS` and, for an admitted start,
-`CASSINI_BUDGET_LIVED_MS` and `CASSINI_BUDGET_ABRUPT_EXIT=1` from the probe. The
+per attempt. It supplies `ZIRMETO_CONTROL_SOCKET`, `ZIRMETO_INSTALLATION`, the
+logical clock `ZIRMETO_BUDGET_CLOCK_MS` and, for an admitted start,
+`ZIRMETO_BUDGET_LIVED_MS` and `ZIRMETO_BUDGET_ABRUPT_EXIT=1` from the probe. The
 launcher prints one JSON line `{"admitted": bool}` after the budget check and
 exits; an optional `retryAfterMs` must not promise a wait that a later admission
 in the case undercuts. The runner checks the endpoint-derived record (0600,
@@ -144,18 +159,18 @@ its transitions, and `service-budget-fixture.py` is a reference launcher.
 `python3 conformance/control/lifecycle.py LAUNCHER` runs the convergence, election,
 mismatch and startup-crash rules above as live processes, from
 `conformance/control/lifecycle-vectors.json`; `schemas/control-lifecycle.schema.json`
-defines its lines. Each case gets its own 0700 directory: `CASSINI_CONTROL_SOCKET` is the
+defines its lines. Each case gets its own 0700 directory: `ZIRMETO_CONTROL_SOCKET` is the
 endpoint inside it (so the start budget record is that path plus `.start-budget.json`)
-and `CASSINI_LIFECYCLE_DIR` is the directory (election lock, start log). The runner never
+and `ZIRMETO_LIFECYCLE_DIR` is the directory (election lock, start log). The runner never
 uses or touches the user's running app, socket, budget or Library. It opens no IPC and
 sends no signal itself while a case passes, so the same runner drives Linux, macOS and
 Windows hosts (a launcher ending in `.py` runs under the runner's Python). The launcher
 adapts the host's own mechanism to four commands:
 
 - `LAUNCHER service` is the service entry point. Its first action, before the election,
-  appends `{"type":"start","identity":…,"pid":…}` to `$CASSINI_LIFECYCLE_DIR/starts.ndjson`.
+  appends `{"type":"start","identity":…,"pid":…}` to `$ZIRMETO_LIFECYCLE_DIR/starts.ndjson`.
   After it wins the election and the start budget admits it, and before initialization, it
-  appends the same line with `"type":"admitted"`. With `CASSINI_LIFECYCLE_FAIL_AT_START=1`
+  appends the same line with `"type":"admitted"`. With `ZIRMETO_LIFECYCLE_FAIL_AT_START=1`
   an admitted service then crashes before listening without recording an end. When a
   service already runs, the command returns once its election is decided. A start that
   has not returned within the case's bound fails.
@@ -170,8 +185,8 @@ adapts the host's own mechanism to four commands:
 - `LAUNCHER quit` is an explicit user quit; it returns once the service has ended itself,
   and exits 0 (also when no service runs).
 
-`CASSINI_LIFECYCLE_IDENTITY` names one of two distinct installations and
-`CASSINI_LIFECYCLE_PROTOCOL` the integer it speaks. Clients rotate through every pair of
+`ZIRMETO_LIFECYCLE_IDENTITY` names one of two distinct installations and
+`ZIRMETO_LIFECYCLE_PROTOCOL` the integer it speaks. Clients rotate through every pair of
 client kind and installation, so every kind of each installation meets a service it did not
 start; the full rotation runs at least once whatever the duration. Waits are on these
 commands returning, each with a failure-only bound. Every case that passes ends with
@@ -283,9 +298,9 @@ alarms (reconnect). The minimum remains Chrome 116.
 
 > Superseded on a `calls-v2` connection by "Simple call signals (`calls-v2`, D-1441)".
 
-Background/relay sends `{channel:"cassini-control",type:"discover"}` independent of any
+Background/relay sends `{channel:"zirmeto-control",type:"discover"}` independent of any
 recording token. Page hook answers and publishes count or evidence changes with
-`window.postMessage({channel:"cassini-page",type:"discovery",sourceCount:N,heard:B}, "*")`.
+`window.postMessage({channel:"zirmeto-page",type:"discovery",sourceCount:N,heard:B}, "*")`.
 N is an integer 0–64 per document. Count distinct live audio receiver tracks in
 recvonly/sendrecv transceivers on connected peers (connectionState connected or ICE
 connected/completed). Do not count senders: a preview microphone is not call evidence.
@@ -390,7 +405,7 @@ installed (unpacked, self-hosted or from a store):
 
     pcafdaahfhjiolfpfnlhmljfgoabbaij
 
-- Native host manifests written by Cassini (per user, never system-wide) list exactly
+- Native host manifests written by Zirmeto (per user, never system-wide) list exactly
   `chrome-extension://pcafdaahfhjiolfpfnlhmljfgoabbaij/` in `allowed_origins`. There is no wildcard and no manual ID entry.
 - The matching private key is held by the project owner outside every repository. It is needed only to sign a
   packaged extension or to keep this ID on a first store upload. Never commit it.
@@ -617,7 +632,7 @@ echoes it when supported. It is additive: unlike `calls-v2` and the D74/D80.3 pa
 exclude each other, it joins either. Reconnect starts unconfigured, as for every
 `configure` capability. The extension makes the popup's whole-tab Start independent
 **only** while a control connection is open and has configured `whole-tab-service-v1`.
-Otherwise (Cassini closed, an older app, or an app that did not opt in) it stays the
+Otherwise (Zirmeto closed, an older app, or an app that did not opt in) it stays the
 direct native capture of earlier releases: no `independent`, `mode`, `microphone`,
 `captureLocal`, `captureId` or `timelineOriginMs`, so a standalone native host still
 records it to the Library and an older broker is never handed a Start it would refuse.
@@ -1098,7 +1113,7 @@ optional fields and the new capability.
 Each status (including a successful result's nested status) adds `browserHealth`:
 
 ```json
-{"worker":"ready","nativeControl":"connected","extensionVersion":"0.2.17","extensionInstance":"extension-load-1","state":"reloadRequired","tabs":[{"tabId":2,"state":"reloadRequired","hookSeen":true,"relayAlive":false,"message":"Reload the meeting tab so Cassini can record it.","action":"reloadMeetingTab"}]}
+{"worker":"ready","nativeControl":"connected","extensionVersion":"0.2.17","extensionInstance":"extension-load-1","state":"reloadRequired","tabs":[{"tabId":2,"state":"reloadRequired","hookSeen":true,"relayAlive":false,"message":"Reload the meeting tab so Zirmeto can record it.","action":"reloadMeetingTab"}]}
 ```
 
 - `worker` is `ready`: this status was produced by the worker. Worker loss is
@@ -1349,7 +1364,7 @@ connection, after hello, with `{"type":"recordRequests","enabled":true}`; the
 extension always answers `{"type":"recordRequestsConfigured","enabled":B}` (false
 when unsupported). `enabled:false` revokes. Malformed opt-ins (non-boolean,
 extra fields) are ignored. Reconnect starts opted out. Without the opt-in the
-popup's button is disabled and explains that this Cassini version cannot start
+popup's button is disabled and explains that this Zirmeto version cannot start
 recordings from the browser; nothing is sent.
 
 After the initial snapshot of an opted-in connection, a popup click sends one of:
@@ -1385,7 +1400,7 @@ precedes the `meetings`/`status` snapshot that introduces its `tabId`,
 
 ```json
 {"type":"recordRequestResult","requestId":"popup-1731500000000-1","ok":true}
-{"type":"recordRequestResult","requestId":"popup-1731500000000-3","ok":false,"error":"Cassini needs microphone access before it can record. Open Cassini to allow it.","code":"permission"}
+{"type":"recordRequestResult","requestId":"popup-1731500000000-3","ok":false,"error":"Zirmeto needs microphone access before it can record. Open Zirmeto to allow it.","code":"permission"}
 ```
 
 `ok:true` means the app accepted the ask and has sent (or promptly sends) its own
@@ -1436,8 +1451,8 @@ There are no protocol or capture-policy changes.
 
 ### Popup brand look (extension 0.2.31, D-976)
 
-The popup header is the cassini-ux `cassini.talk` Saturn (`saturn-nav`) beside the
-lowercase wordmark, and every colour it draws is a cassini-ux brand role in the
+The popup header is the shared UX `Zirmeto` Saturn (`saturn-nav`) beside the
+Zirmeto wordmark, and every colour it draws is a shared UX brand role in the
 active light or dark mode, generated from the vendored `ux/brand/tokens.json`
 (pinned in `ux/UPSTREAM.json`). Start and Stop share the Record red. The footer adds
 the catalog's companion privacy line. There are no protocol or capture-policy changes.
@@ -1459,7 +1474,7 @@ the control port, capture policy or admission. Only the extension's own popup pa
   later notices. A plain `status` runs no script in the meeting tab and shows the last open-check evidence only for
   the same browser document; for a replaced document the evidence is `unknown`.
 - **Call verdict is independent of the app.** The popup's call verdict (active, unverified, no call) comes from the
-  page's collector alone. It is shown whether or not the Cassini app link is connected, open or running, and the
+  page's collector alone. It is shown whether or not the Zirmeto app link is connected, open or running, and the
   open check does not wait for the profile identity that is only used to publish to the app. With the link down,
   the verdict text adds that the *app link* is not connected, so the popup cannot ask it to record; it never claims
   that nothing is being recorded (the app may be open, and a whole-tab recording uses a separate host). While a
@@ -1470,7 +1485,7 @@ the control port, capture policy or admission. Only the extension's own popup pa
   the same document). The open check also reads the page once before binding when the page's generations are not
   yet known (a freshly woken worker), so a handshake read still in flight cannot discard it. Only the open check
   does this; the published call evidence reads the page once per round, as before.
-- **No timer.** The popup does not poll. The worker pushes `{type:"changed"}` over a `cassini-popup` port (accepted
+- **No timer.** The popup does not poll. The worker pushes `{type:"changed"}` over a `zirmeto-popup` port (accepted
   only from the extension's own popup page) when its state changes, including app connection, disconnection, the
   record opt-in, and (since extension 0.2.38) when an accepted `recordRequest` settles (including after a rejected
   app command) or expires after its 10-second settle window; the popup answers with a plain `status`.
@@ -2295,7 +2310,7 @@ which a hook cannot split.
 
 A user enables a **site**, the scheme and host of the current tab (every port and
 path of that host, no subdomains), with the popup action **Detect calls on this
-site** (its copy lands in the cassini-ux string catalog before the extension ships
+site** (its copy lands in the shared UX string catalog before the extension ships
 it). Enabled sites live in `chrome.storage.local` (at most 100) and are registered
 and unregistered at once; turning a site off detaches nothing already recording.
 A built-in match wins over a user site. `origin-vectors.json` fixes the decision for
@@ -2425,7 +2440,7 @@ against their production policy. With automatic recording on:
   the 120 s evidence-loss grace and the call-evidence policy do not apply.
 
 **False starts.** Every automatic start shows a notification with **Stop** and
-**Discard** (copy from the cassini-ux catalog). An automatic recording that a signal
+**Discard** (copy from the shared UX catalog). An automatic recording that a signal
 (not the user) ends within `FALSE_START_MS = 60000` of its start, and whose others
 audio never carried remote speech, is discarded: it goes to the Library trash, not
 the list. Remote speech is at least one second in total of 20 ms others-audio frames
@@ -2474,7 +2489,7 @@ the native control wire.
 
 | Popup message | Worker behavior |
 | --- | --- |
-| `status` with `tabId` | Returns capture state, browser health, site settings and the tab's active or inactive call evidence. With `fresh: true`, also injects missing eligible hooks on demand and reads the roster. A `changed` notice on the `cassini-popup` port triggers a plain status read. |
+| `status` with `tabId` | Returns capture state, browser health, site settings and the tab's active or inactive call evidence. With `fresh: true`, also injects missing eligible hooks on demand and reads the roster. A `changed` notice on the `zirmeto-popup` port triggers a plain status read. |
 | `detectSite` with `tabId`, `site`, `enabled` | Checks the scheme and hostname against the current tab before changing the user site list. The popup refreshes with `fresh: true` after success. |
 | `recordRequest` with `tabId`, `action` | Asks the app to start or stop separate tracks using the negotiated request format. The worker supplies the request ID and resolves the call or capture. |
 | `start` with `tabId`, `mode: "tab"` | Starts whole-tab capture from the browser gesture. |

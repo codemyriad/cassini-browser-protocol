@@ -59,7 +59,7 @@ test('whole-tab Start is reported as unavailable while another recording runs', 
 test('open popups hear when the app connects, disconnects or changes the record opt-in', async () => {
   const app = await setup(0);
   try {
-    const popupPort = { name: 'cassini-popup', sender: { id: 'extension', url: app.chrome.runtime.getURL('popup.html') }, onMessage: event(), onDisconnect: event(), sent: [], postMessage(m) { this.sent.push(m); } };
+    const popupPort = { name: 'zirmeto-popup', sender: { id: 'extension', url: app.chrome.runtime.getURL('popup.html') }, onMessage: event(), onDisconnect: event(), sent: [], postMessage(m) { this.sent.push(m); } };
     app.chrome.runtime.onConnect.emit(popupPort);
     const before = popupPort.sent.length;
     await optIn(app);

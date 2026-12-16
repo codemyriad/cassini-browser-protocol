@@ -50,7 +50,7 @@ try{
     port1.postMessage({type:'ack',token:message.token,request:message.request});
    }else await acceptNotice(message);
   };
-  window.dispatchEvent(new MessageEvent('cassini-port',{ports:[port2]}));
+  window.dispatchEvent(new MessageEvent('zirmeto-port',{ports:[port2]}));
  });
  async function command(type,token){
   await page.evaluate(({type,token})=>fixturePort.postMessage({type,token,captureLocal:false,sourceOutcomes:true,origin:Date.now(),moduleURL:location.origin+'/capture.js',workletURL:location.origin+'/pcm-worklet.js'}),{type,token});

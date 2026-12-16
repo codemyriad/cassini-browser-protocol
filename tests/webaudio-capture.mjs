@@ -29,12 +29,12 @@ const fixtureId=args.find(arg=>arg.startsWith('--fixture='))?.slice('--fixture='
 const fixture=admissionCases.negativeCases.find(item=>item.id===fixtureId);
 assert.ok(fixture,'Unknown fixture '+fixtureId);
 assert.ok(args.includes('--observe-only'),'Individual fixtures are negative observation only');
-const temporary=await mkdtemp(path.join(os.tmpdir(),'cassini-webaudio-'));
+const temporary=await mkdtemp(path.join(os.tmpdir(),'zirmeto-webaudio-'));
 const extension=path.join(temporary,'extension');
 const report={scope:'media-only admission negative; not capture or WhatsApp compatibility proof',fixture:fixture.id};
 let context,server,worker,popup;
 try {
- await cp(path.resolve(process.env.CASSINI_TEST_EXTENSION||path.join(root,'extension')),extension,{recursive:true});
+ await cp(path.resolve(process.env.ZIRMETO_TEST_EXTENSION||path.join(root,'extension')),extension,{recursive:true});
  const manifestFile=path.join(extension,'manifest.json');
  const manifest=JSON.parse(await readFile(manifestFile,'utf8'));
  const key=generateKeyPairSync('rsa',{modulusLength:2048}).publicKey.export({type:'spki',format:'der'});
@@ -90,15 +90,15 @@ try {
      queueMicrotask(()=>port.onMessage.emit(packet.type==='start'?{type:'started',path:'/fixture/Page audio',features:packet.features||[]}:
       packet.type==='stop'?{type:'stopped',path:'/fixture/Page audio'}:{type:'ack'}));
     },disconnect(){if(!port.closed){port.closed=true;port.onDisconnect.emit()}}
-   };if(name==='io.codemyriad.cassini.control')globalThis.fixtureControlPort=port;return port;
+   };if(name==='io.codemyriad.zirmeto.control')globalThis.fixtureControlPort=port;return port;
   };
  });
  await context.addInitScript(()=>{
   globalThis.discovery=[];
-  addEventListener('message',event=>{if(event.source===window&&event.data?.channel==='cassini-page'&&event.data.type==='discovery')discovery.push(event.data)});
+  addEventListener('message',event=>{if(event.source===window&&event.data?.channel==='zirmeto-page'&&event.data.type==='discovery')discovery.push(event.data)});
  });
  const page=await context.newPage();const pageErrors=report.pageErrors=[];page.on('pageerror',error=>pageErrors.push(error.message));
- const url=fixture.origin==='http://127.0.0.1'?`http://127.0.0.1:${server.address().port}/`:`${fixture.origin}/cassini-generated-fixture/`;
+ const url=fixture.origin==='http://127.0.0.1'?`http://127.0.0.1:${server.address().port}/`:`${fixture.origin}/zirmeto-generated-fixture/`;
  // These HTTPS origins are completely fulfilled in the disposable browser.
  // No request reaches YouTube/WhatsApp and no account or real vendor UI is used.
  if(fixture.origin.startsWith('https:'))await context.route(fixture.origin+'/**',route=>route.fulfill({status:200,contentType:new URL(route.request().url()).pathname==='/tone.js'?'text/javascript':'text/html',body:new URL(route.request().url()).pathname==='/tone.js'?processor:html}));
@@ -108,7 +108,7 @@ try {
  await page.waitForFunction(()=>{const samples=new Float32Array(analyser.fftSize);analyser.getFloatTimeDomainData(samples);return samples.reduce((sum,x)=>sum+x*x,0)/samples.length>.01});
  report.baseline=await page.evaluate(()=>{
   const samples=new Float32Array(analyser.fftSize);analyser.getFloatTimeDomainData(samples);
-  return {hook:globalThis.__cassiniPageHook,contextState:context.state,rms:Math.sqrt(samples.reduce((sum,x)=>sum+x*x,0)/samples.length),discovery:discovery.at(-1),mediaElements:document.querySelectorAll('audio,video').length,mediaPlaying:document.querySelector('#player')?!document.querySelector('#player').paused:null};
+  return {hook:globalThis.__zirmetoPageHook,contextState:context.state,rms:Math.sqrt(samples.reduce((sum,x)=>sum+x*x,0)/samples.length),discovery:discovery.at(-1),mediaElements:document.querySelectorAll('audio,video').length,mediaPlaying:document.querySelector('#player')?!document.querySelector('#player').paused:null};
  });
  assert.ok(report.baseline.rms>.1);assert.equal(report.baseline.contextState,'running');
  assert.equal(report.baseline.mediaElements,fixture.mediaElement?1:0);
@@ -130,7 +130,7 @@ try {
  await worker.evaluate(()=>fixtureControlPort.onMessage.emit({type:'configure',capabilities:['calls-v2']}));
  const negotiated=await worker.evaluate(()=>fixturePacketValue(()=>fixturePackets.find(p=>p.type==='configured')));
  assert.deepEqual(negotiated.capabilities,['calls-v2']);
- assert.equal(await page.evaluate(()=>typeof globalThis.__cassiniPageHook),'undefined');
+ assert.equal(await page.evaluate(()=>typeof globalThis.__zirmetoPageHook),'undefined');
  console.log('PASS '+fixture.id+': real440Hz AudioWorklet RMS>0.1, no receiver/heard evidence, empty meeting inventory and no automatic capture');
 }catch(error){report.error=String(error);throw error}
 finally{

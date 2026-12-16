@@ -82,7 +82,7 @@ const browser = await chromium.launch({channel:'chromium',headless:true,args:[
   '--use-fake-ui-for-media-stream','--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns',
 ]});
 try {
-  for (const fixture of fixtures.filter(name=>!process.env.CASSINI_RTC_CASE||name===process.env.CASSINI_RTC_CASE)) {
+  for (const fixture of fixtures.filter(name=>!process.env.ZIRMETO_RTC_CASE||name===process.env.ZIRMETO_RTC_CASE)) {
     const context=await browser.newContext({permissions:['microphone']});
     try {
       const page=await context.newPage();
@@ -107,7 +107,7 @@ try {
             port1.postMessage({type:'ack',token:data.token,request:data.request});
           }
         };
-        window.dispatchEvent(new MessageEvent('cassini-port',{ports:[port2]}));
+        window.dispatchEvent(new MessageEvent('zirmeto-port',{ports:[port2]}));
       });
       await page.evaluate(build,fixture);
       await page.waitForFunction(()=>discovery.at(-1)?.callId&&discovery.at(-1).sourceCount>0);

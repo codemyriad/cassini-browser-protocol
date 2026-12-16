@@ -12,8 +12,8 @@ import {enableFixtureSite} from './support/enable-fixture-site.mjs';
 import {openPopupForTab, recheckPopup} from './support/popup-check.mjs';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const extensionSource = path.resolve(process.env.CASSINI_TEST_EXTENSION || path.join(root, 'extension'));
-const temporary = await mkdtemp(path.join(os.tmpdir(), 'cassini-relay-reload-'));
+const extensionSource = path.resolve(process.env.ZIRMETO_TEST_EXTENSION || path.join(root, 'extension'));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'zirmeto-relay-reload-'));
 const profile = path.join(temporary, 'profile'), extension = path.join(temporary, 'extension');
 await cp(extensionSource, extension, {recursive:true});
 // Installed native hosts allow only the product extension ID. A disposable key
@@ -73,7 +73,7 @@ try {
   const pageErrors = []; meeting.on('pageerror', error => pageErrors.push(error.message));
   const document = await meeting.evaluate(() => fixtureDocument);
   const tabId = await worker.evaluate(async url => (await chrome.tabs.query({})).find(tab => tab.url === url).id, url);
-  const initialBridge = await worker.evaluate(tabId => chrome.tabs.sendMessage(tabId, {type:'cassini-connect'}), tabId);
+  const initialBridge = await worker.evaluate(tabId => chrome.tabs.sendMessage(tabId, {type:'zirmeto-connect'}), tabId);
   assert.equal(initialBridge.connected,true);
   await worker.evaluate(() => { globalThis.fixtureOldWorker = true; });
   const manager = await context.newPage();
@@ -106,7 +106,7 @@ try {
   await connectReceiveSlots(meeting, peer, [[880]]);
   assert.equal(await meeting.evaluate(() => fixtureDocument), document, 'meeting tab was never reloaded');
   const bridge = await fresh.evaluate(async tabId => {
-    try { return await chrome.tabs.sendMessage(tabId, {type:'cassini-connect'}); }
+    try { return await chrome.tabs.sendMessage(tabId, {type:'zirmeto-connect'}); }
     catch (error) { return {error:error.message}; }
   }, tabId);
   assert.equal(bridge?.connected, true, `MAIN-world discovery survived, but the replacement worker has no live relay: ${JSON.stringify(bridge)}`);
@@ -119,7 +119,7 @@ try {
     globalThis.fixtureAudio = new Promise(resolve => { complete = resolve; });
     const actualNative = chrome.runtime.connectNative.bind(chrome.runtime);
     chrome.runtime.connectNative = name => {
-      if (name !== 'io.codemyriad.cassini') return actualNative(name);
+      if (name !== 'io.codemyriad.zirmeto') return actualNative(name);
       const event = () => { const listeners = []; return {addListener:fn=>listeners.push(fn),emit:m=>listeners.forEach(fn=>fn(m))}; };
       return {onMessage:event(),onDisconnect:event(),closed:false,
         postMessage(packet) {
@@ -177,7 +177,7 @@ try {
   const stopButton = popup.getByRole('button',{name:'Stop recording',exact:true});
   await stopButton.waitFor();
   assert.equal(await stopButton.isDisabled(),true);
-  assert.match(await popup.locator('#record-hint').textContent(),/Stop (it|the recording) in the Cassini app/);
+  assert.match(await popup.locator('#record-hint').textContent(),/Stop (it|the recording) in the Zirmeto app/);
   await mkdir(path.join(root,'artifacts'),{recursive:true});
   await popup.locator('body').screenshot({path:path.join(root,'artifacts/popup-loaded-extension.png')});
   // Reload while production capture is active and the generated peer keeps

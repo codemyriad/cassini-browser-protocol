@@ -10,7 +10,7 @@ import {connectReceiveSlots} from '../scenarios/product-topologies.mjs';
 import {openPopupForTab} from './support/popup-check.mjs';
 
 const {chromium} = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const temporary = await mkdtemp(path.join(os.tmpdir(), 'cassini-site-scope-'));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'zirmeto-site-scope-'));
 const extension = path.join(temporary, 'extension');
 const profile = path.join(temporary, 'profile');
 await cp(fileURLToPath(new URL('../extension/', import.meta.url)), extension, {recursive:true});
@@ -35,7 +35,7 @@ try {
   const popup = await openPopupForTab(context, id, meeting.url());
   const tabId = await worker.evaluate(async url => (await chrome.tabs.query({})).find(t => t.url === url).id, meeting.url());
   const state = () => popup.evaluate(tabId => chrome.runtime.sendMessage({target:'background',type:'status',tabId}), tabId);
-  const hooked = () => meeting.evaluate(() => Object.hasOwn(window, '__cassiniPageHook'));
+  const hooked = () => meeting.evaluate(() => Object.hasOwn(window, '__zirmetoPageHook'));
   const enable = enabled => popup.evaluate(({enabled,tabId}) => chrome.runtime.sendMessage({
     target:'background', type:'detectSite', site:'http://127.0.0.1', tabId, enabled,
   }), {enabled,tabId});
@@ -46,7 +46,7 @@ try {
   await connectReceiveSlots(meeting,peer,[[440]]);
   assert.equal(await hooked(),false);
   assert.equal((await enable(true))?.error,undefined);
-  await meeting.waitForFunction(() => Object.hasOwn(window, '__cassiniPageHook'));
+  await meeting.waitForFunction(() => Object.hasOwn(window, '__zirmetoPageHook'));
   // An ordinary meeting stats read touches the existing peer after installation.
   await meeting.evaluate(async () => { await topologyPeer.getStats(); });
   await popup.waitForFunction(async tabId => {
@@ -60,7 +60,7 @@ try {
   }, tabId);
 
   assert.equal((await enable(false))?.error,undefined);
-  await meeting.waitForFunction(() => !Object.hasOwn(window, '__cassiniPageHook'));
+  await meeting.waitForFunction(() => !Object.hasOwn(window, '__zirmetoPageHook'));
   await meeting.reload();
   assert.equal((await state()).siteEnabled,false);
   assert.equal(await hooked(),false);
@@ -71,10 +71,10 @@ try {
     contentType:'text/html', body:'<!doctype html><title>Talk</title>',
   }));
   await talk.goto('https://talk.example.test/apps/spreed/');
-  assert.equal(await talk.evaluate(() => Object.hasOwn(window, '__cassiniPageHook')), false);
+  assert.equal(await talk.evaluate(() => Object.hasOwn(window, '__zirmetoPageHook')), false);
   const talkId = await worker.evaluate(async url => (await chrome.tabs.query({})).find(t => t.url === url).id, talk.url());
   await talk.evaluate(() => history.pushState({}, '', '/call/x'));
-  await talk.waitForFunction(() => Object.hasOwn(window, '__cassiniPageHook'));
+  await talk.waitForFunction(() => Object.hasOwn(window, '__zirmetoPageHook'));
   const startsBeforeJoin = (await state()).transitions.filter(event => event.event === 'callStarted').length;
   await connectReceiveSlots(talk,peer,[[660]]);
   await popup.waitForFunction(async ({tabId, startsBeforeJoin}) => {
