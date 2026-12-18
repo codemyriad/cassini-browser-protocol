@@ -404,11 +404,11 @@ try{
       // The real popup RPC and Copy diagnostics use one content-free projection.
       const popup=await openPopupForTab(context,extensionId,tabId,30000);
       // A relay injected after the page loaded can never verify a call: the popup asks for a reload instead.
-      const unverifiedTitle=fixture==='repaired-frame-positive-media'?'Reload this tab for automatic detection':'Interactive session is unverified';
+      const unverifiedTitle=fixture==='repaired-frame-positive-media'?'Reload to detect calls here':'Call found, one side silent';
       const shown=([expected,unverified])=>{
         const text=document.querySelector('#diagnostics').textContent;
         return !!text&&JSON.parse(text).callEvidence?.state===expected&&document.querySelector('#status').textContent===
-          (expected==='active'?'Interactive media session detected':unverified);
+          (expected==='active'?'Call found':unverified);
       };
       const wanted=[fixture==='duplex'?'unknown':expected,unverifiedTitle];
       assert.ok(await popup.evaluate(shown,wanted),`popup shows ${wanted.join(' / ')} for ${fixture}, got ${await popup.locator('#status').textContent()} / ${await popup.locator('#diagnostics').textContent()}`);

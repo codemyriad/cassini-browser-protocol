@@ -63,7 +63,7 @@ async function scenario(name,{room,enableLate,expected,roster}){
   const title=await popup.locator('#status').textContent();
   assert.equal(title,expected);
   if(roster){ // Display-only roster from Talk's own cards, shown before any recording starts.
-   const list=(await popup.locator('#participant-list li').allTextContents()).sort();
+   const list=(await popup.locator('#participants bdi').allTextContents()).sort();
    assert.deepEqual(list,roster,'the popup names the remote participants before recording');
    assert.equal(await popup.locator('#participants').isVisible(),true);
    assert.doesNotMatch(await popup.locator('#diagnostics').textContent(),/Hypatia|Haytham/,'names stay out of the copied diagnostics');
@@ -72,7 +72,7 @@ async function scenario(name,{room,enableLate,expected,roster}){
  }finally{await context?.close();for(const browser of others)await browser.close();}
 }
 try{
- assert.equal(await scenario('trusted',{room:callURL,enableLate:false,expected:'Interactive media session detected',roster:['Hypatia','Ibn al-Haytham']}),'Interactive media session detected');
- assert.equal(await scenario('reopened',{room:otherURL,enableLate:true,expected:'Interactive media session detected'}),'Interactive media session detected');
+ assert.equal(await scenario('trusted',{room:callURL,enableLate:false,expected:'Call found',roster:['Hypatia','Ibn al-Haytham']}),'Call found');
+ assert.equal(await scenario('reopened',{room:otherURL,enableLate:true,expected:'Call found'}),'Call found');
  console.log('PASS popup on a real Talk call: interactive session and participant names when trusted, live detection after enabling an already-open room');
 }finally{await rm(temporary,{recursive:true,force:true});}

@@ -2,6 +2,32 @@ import { popupState } from './popup-state.mjs';
 import { copyDiagnostics } from './tab-evidence.mjs';
 
 const element = id => document.getElementById(id);
+// The dot uses the dark warning token in both schemes. Read the generated
+// sheet once so the light warning text can still use its own role.
+const tokens = document.querySelector('link[rel=stylesheet]').sheet;
+const dark = [...(tokens?.cssRules || [])].find(rule => rule.conditionText === '(prefers-color-scheme: dark)');
+const warning = dark?.cssRules[0].style.getPropertyValue('--cx-warn-ink');
+if (warning) document.documentElement.style.setProperty('--warning-dot', warning);
+
+const favicon = element('favicon');
+function showIcon(loaded) {
+  favicon.hidden = !loaded;
+  element('globe').toggleAttribute('hidden', loaded);
+}
+favicon.addEventListener('load', () => showIcon(true));
+favicon.addEventListener('error', () => showIcon(false));
+const list = new Intl.ListFormat('en-GB');
+function renderNames(names) {
+  const sentence = element('participants');
+  sentence.hidden = !names.length;
+  sentence.replaceChildren();
+  if (!names.length) return;
+  for (const {type, value} of list.formatToParts(names)) {
+    sentence.append(type === 'element' ? Object.assign(document.createElement('bdi'), {textContent: value}) : value);
+  }
+  sentence.append(names.length === 1 ? ' is in this call.' : ' are in this call.');
+}
+
 let pending = false, actionPending = false, reloadTabId = null, reloadedTabId = null, diagnosticText = '';
 let requestGeneration = 0;
 // The meeting page is inspected once, when the popup opens; later refreshes reuse that roster.
@@ -22,7 +48,7 @@ function showRecordError(message) {
 }
 function renderRecord(record, tab) {
   // A refusal stays visible until this tab's offered action changes.
-  if (recordError && (recordError.tabId !== tab?.id || recordError.action !== record?.action || record?.enabled === false && !record.hint)) {
+  if (recordError && (recordError.tabId !== tab?.id || recordError.action !== record?.action || !record?.enabled)) {
     recordError = null; showRecordError('');
   }
   recordTarget = record?.enabled ? {tabId: tab.id, action: record.action} : null;
@@ -38,6 +64,9 @@ function showActionError(message) {
   element('action-error').hidden = !message;
 }
 function render(result, tab) {
+  if (lastTab?.id !== tab?.id || !result.browserHealth) {
+    element('site-error').hidden = element('tab-error').hidden = true;
+  }
   lastResult = result; lastTab = tab;
   element("detect-site-label").hidden = !result.site || result.builtin;
   element("detect-site").checked = result.siteEnabled === true;
@@ -47,28 +76,37 @@ function render(result, tab) {
   const view = popupState(result, tab, reloadedTabId);
   reloadTabId = view.reloadTabId;
   if (reloadTabId === null) showActionError('');
-  element('connection').textContent = view.connected ? 'App link connected · audio checked separately below' : 'Zirmeto app link is not connected';
+  element('connection').textContent = view.connection;
   element('connection').dataset.connected = String(view.connected);
   element('tab-title').textContent = tab?.title || 'No meeting tab selected';
-  try { element('site').textContent = new URL(tab.url).hostname; }
+  const icon = /^(https?:|data:image\/)/i.test(tab?.favIconUrl) ? tab.favIconUrl : '';
+  if (icon !== (favicon.getAttribute('src') || '')) {
+    showIcon(false);
+    if (icon) favicon.src = icon;
+    else favicon.removeAttribute('src');
+  }
+  try { element('site').textContent = /^https?:/.test(tab.url) ? new URL(tab.url).hostname : 'Browser page'; }
   catch { element('site').textContent = ''; }
   element('card').dataset.tone = view.tone;
   element('status').textContent = view.title;
   element('explanation').textContent = view.description;
-  element('recording-note').textContent = view.note;
+  element('explanation').hidden = !view.description;
+  renderNames(view.participants);
   element('installation-warning').hidden = !view.fileIssue;
   element('reload').hidden = reloadTabId === null;
-  element('reload-warning').hidden = reloadTabId === null;
+  element('divider').hidden = !view.fallback || (!view.record && reloadTabId === null);
+  if (!view.fallback?.enabled) element('tab-error').hidden = true;
   renderRecord(view.record, tab);
+  if (view.note) {
+    element('record-hint').textContent = view.note;
+    element('record-hint').hidden = false;
+  }
   tabTarget = view.fallback?.enabled ? {tabId: tab.id} : null;
   element('record-tab').hidden = !view.fallback;
   element('record-tab').disabled = !view.fallback?.enabled;
   element('record-tab-hint').textContent = view.fallback?.hint || '';
   element('record-tab-hint').hidden = !view.fallback?.hint;
   directStop = view.record?.direct === true ? {tabId: view.record.tabId, captureId: view.record.captureId} : null;
-  const names = view.participants || [];
-  element('participants').hidden = names.length === 0;
-  element('participant-list').replaceChildren(...names.map(name => Object.assign(document.createElement('li'), {textContent: name})));
   // Do not copy meeting URLs/titles or filesystem paths into the report.
   diagnosticText = JSON.stringify(copyDiagnostics(result, tab?.id), null, 2);
   element('diagnostics').textContent = diagnosticText;
@@ -79,9 +117,11 @@ async function refresh() {
   refreshQueued = false;
   pending = true;
   const generation = ++requestGeneration;
+  let checkedTab;
   try {
     const {result, tab} = await boundedReply((async () => {
       const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
+      checkedTab = tab;
       const fresh = !openCheckDone && Number.isSafeInteger(tab?.id) && tab.id >= 0;
       if (fresh) openCheckDone = true;
       const result = await chrome.runtime.sendMessage({target: 'background', type: 'status',
@@ -99,20 +139,8 @@ async function refresh() {
     render(result, tab);
   } catch (error) {
     if (generation !== requestGeneration) return;
-    reloadTabId = null;
-    showActionError('');
-    element('connection').textContent = 'App connection is unverified';
-    element('connection').dataset.connected = 'false';
-    element('installation-warning').hidden = true;
-    element('card').dataset.tone = 'warning';
-    element('status').textContent = 'Meeting detection is unavailable';
-    element('explanation').textContent = error.message;
-    element('recording-note').textContent = 'Recording status is unavailable. Check Zirmeto.';
-    element('reload').hidden = element('reload-warning').hidden = true;
-    recordError = null; showRecordError('');
-    renderRecord(null, null);
-    roster = {tabId: null, names: []}; tabTarget = null; directStop = null;
-    element('participants').hidden = true; element('record-tab').hidden = true; element('record-tab-hint').hidden = true;
+    roster = {tabId: null, names: []};
+    render({}, checkedTab);
     diagnosticText = JSON.stringify({schemaVersion:1,error:'statusUnavailable'});
     element('diagnostics').textContent = diagnosticText;
     element('copy').disabled = false;
@@ -137,11 +165,7 @@ element('reload').addEventListener('click', async () => {
     const result = await chrome.runtime.sendMessage({target: 'background', type: 'reloadMeetingTab', tabId});
     if (!result || result.error) throw new Error(result?.error || 'The tab could not be reloaded');
     reloadedTabId = tabId; roster = {tabId: null, names: []};
-    element('status').textContent = 'Tab reloaded · rejoin your call';
-    element('explanation').textContent = 'Waiting for fresh meeting sources. Reloading does not confirm that audio is available.';
-    element('card').dataset.tone = 'neutral';
-    reloadTabId = null;
-    element('reload').hidden = element('reload-warning').hidden = true;
+    render({...lastResult, browserHealth: {...lastResult.browserHealth, tabs: []}, tabEvidence: null}, lastTab);
   } catch (error) { showActionError(error.message); }
   finally { actionPending = false; element('reload').disabled = false; drainRefresh(); }
 });
@@ -150,11 +174,15 @@ element('record-tab').addEventListener('click', async () => {
   if (actionPending || tabTarget === null) return;
   const target = tabTarget;
   actionPending = true; ++requestGeneration; tabTarget = null; showRecordError('');
+  element('tab-error').hidden = true;
   element('record-tab').disabled = true;
   try {
     const result = await boundedReply(chrome.runtime.sendMessage({target: 'background', type: 'start', mode: 'tab', tabId: target.tabId}), 15000);
     if (!result || result.error) throw new Error(result?.error || 'The tab could not be recorded.');
-  } catch (error) { showRecordError(error.message); }
+  } catch (error) {
+    element('tab-error').textContent = error.message;
+    element('tab-error').hidden = false;
+  }
   finally { actionPending = false; refreshQueued = true; drainRefresh(); }
 });
 element('record').addEventListener('click', async () => {
@@ -189,11 +217,12 @@ element('record').addEventListener('click', async () => {
   lastResult = confirmed;
   try {
     const result = await boundedReply(chrome.runtime.sendMessage({target: 'background', type: 'recordRequest', action, tabId}), 15000);
+    if (result?.code === 'timeout' && result.error) throw new Error("Zirmeto didn't answer in time. Check the app.");
     if (!result || result.error) throw new Error(result?.error || 'Zirmeto could not do that. Check the Zirmeto app.');
   } catch (error) {
     recordError = {tabId, action};
     // Nothing changed: restore the last confirmed card at once rather than
-    // leaving Starting…/Stopping… beside the refusal until the next poll.
+    // leaving Starting…/Saving… beside the refusal until the next poll.
     if (lastTab?.id === tabId) render(lastResult, lastTab);
     showRecordError(error.message);
   } finally {
@@ -206,19 +235,24 @@ element('record').addEventListener('click', async () => {
 element('detect-site').addEventListener('change', async event => {
   const checkbox = event.currentTarget;
   checkbox.disabled = true;
+  element('site-error').hidden = true;
   try {
     const result = await boundedReply(chrome.runtime.sendMessage({target:'background',type:'detectSite',
       tabId:lastTab.id,site:lastResult.site,enabled:checkbox.checked}));
     if (result?.error) throw new Error(result.error);
     openCheckDone = false;
-  } catch (error) { checkbox.checked = !checkbox.checked; showActionError(error.message); }
+  } catch (error) {
+    checkbox.checked = !checkbox.checked;
+    element('site-error').textContent = error.message;
+    element('site-error').hidden = false;
+  }
   finally { checkbox.disabled = false; void refresh(); }
 });
 element('copy').addEventListener('click', async () => {
   try {
     await navigator.clipboard.writeText(diagnosticText);
     element('copy-result').textContent = 'Diagnostics copied.';
-  } catch { element('copy-result').textContent = 'Could not copy. Select the connection details above to copy them manually.'; }
+  } catch { element('copy-result').textContent = 'Could not copy. Select the connection details below to copy them manually.'; }
   element('copy-result').hidden = false;
 });
 // No timer: the worker pushes a change notice, and the person can ask for a fresh check.
