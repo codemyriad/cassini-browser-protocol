@@ -95,7 +95,9 @@ try{
  // opens its resources as an extension page, so bind that metadata query
  // before popup.js runs its initial open check.
  popup=await openPopupForTab(observer,id,row.tabId);
- assert.equal(await popup.locator('#status').textContent(),'Update Zirmeto to record');
+ assert.equal(await popup.locator('#status').textContent(),'Call found');
+ assert.equal(await popup.locator('#record').isDisabled(),true);
+ assert.match(await popup.locator('#record-hint').innerText(),/Update Zirmeto/);
  const beforeStart=await popup.evaluate(tabId=>chrome.runtime.sendMessage({target:'background',type:'status',tabId}),row.tabId);
  assert.ok(inventory().some(item=>item.tabId===row.tabId&&item.sourceCount>=2&&item.heard===true),
   'listen-only Talk retains both RTP sources without automatic admission');
