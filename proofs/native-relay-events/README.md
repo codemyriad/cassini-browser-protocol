@@ -1,7 +1,7 @@
 # Native relay child lifetime
 
 Mac CI failed in the real 70-source integration fixture with
-[write after end](https://github.com/codemyriad/cassini-mac/actions/runs/43074974020/job/130719040723).
+[write after end](https://github.com/codemyriad/zirmeto-mac/actions/runs/43074974020/job/130719040723).
 The fixture gave its Python child a 10-second total lifetime, spanning startup,
 all source/track requests and Stop. A healthy but loaded writer could be killed
 while acknowledgments were still progressing. Cleanup ended stdin while queued

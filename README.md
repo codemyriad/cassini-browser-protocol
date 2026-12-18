@@ -7,8 +7,8 @@ So the recording has to start in the browser. Separation still depends on the so
 meeting exposes: a mixed receiver remains mixed, and a track is not a verified participant.
 
 This repository is the code that does that, shared between
-[Zirmeto for GNOME](https://github.com/codemyriad/cassini-gnome) and
-[Zirmeto for Mac](https://github.com/codemyriad/cassini-mac) (Windows later). Each app has
+[Zirmeto for GNOME](https://github.com/codemyriad/zirmeto-gnome) and
+[Zirmeto for Mac](https://github.com/codemyriad/zirmeto-mac) (Windows later). Each app has
 its own native recorder, written in Python and Swift respectively. What they have in common
 is the browser side, and the agreement on how browser and recorder talk to each other. That
 common part lives here, so there is one copy of it instead of two drifting ones.
