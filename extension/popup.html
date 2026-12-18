@@ -4,86 +4,127 @@
 <style>
 /* Every colour is a shared UX brand role from brand-tokens.css (generated; L-16, L-39, L-42).
    No colour literal belongs in this file: tests/test_brand_alignment.py rejects one. */
-:root { color-scheme: light dark; font: 13px system-ui, sans-serif; color: var(--cx-ink); background: var(--cx-raised); }
+:root {
+  color-scheme: light dark;
+  font: 12px/1.4 system-ui, sans-serif;
+  --fill: color-mix(in srgb, var(--cx-ink) 10%, transparent);
+  --paper: var(--cx-surface);
+  color: var(--cx-ink);
+  background: var(--paper);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --paper: color-mix(in srgb, var(--cx-sunken), var(--cx-surface)); }
+}
 * { box-sizing: border-box; }
-/* Prefer 376px during intrinsic sizing, but allow Chrome's final containing
-   block to constrain it at high browser zoom. Avoid viewport-unit feedback. */
-html { width: 376px; max-width: 100%; }
-body { margin: 0; width: 100%; }
-header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; padding: 20px 22px 15px; }
-/* The Zirmeto Pinecone beside the Zirmeto wordmark: mark 26, word 18 medium (L-04, L-15). */
-.mark { display: block; flex: none; width: 26px; height: 26px; }
-.wordmark { margin: 0; font: 500 18px system-ui, sans-serif; letter-spacing: normal; text-transform: none; }
-.subtitle { margin-left: auto; color: var(--cx-ink-3); font-size: 11px; }
-#connection { margin: 0 22px; padding: 0 0 17px; border-bottom: 1px solid var(--cx-line); color: var(--cx-ink-2); font-size: 11px; }
-#connection::before { content: '●'; margin-right: 7px; color: var(--cx-ink-3); }
-#connection[data-connected="true"]::before { color: var(--cx-success); }
-main { padding: 22px; }
-.eyebrow { color: var(--cx-ink-3); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
-#tab-title { margin: 6px 0 3px; font-size: 15px; font-weight: 650; overflow-wrap: anywhere; }
-#site { margin: 0; color: var(--cx-ink-3); font-size: 11px; overflow-wrap: anywhere; }
-.card { margin-top: 22px; padding: 16px; border: 1px solid var(--cx-line-soft); border-radius: 9px; background: var(--cx-sunken); }
-.card[data-tone="good"] { background: var(--cx-success-tint); }
-.card[data-tone="warning"] { background: var(--cx-warn-tint); }
-#status { margin: 0; font-size: 14px; font-weight: 650; line-height: 1.45; }
-#explanation { margin: 9px 0 0; color: var(--cx-ink-2); font-size: 12px; line-height: 1.65; }
-#participants { margin-top: 16px; }
-#participant-list { margin: 6px 0 0; padding: 0; list-style: none; color: var(--cx-ink-2); font-size: 12px; line-height: 1.7; }
-#recording-note { margin: 18px 0 0; color: var(--cx-ink-2); font-size: 12px; line-height: 1.6; }
-/* Secondary buttons: ink at 10% over whatever is behind them (L-46, L-54). */
-button { width: 100%; margin-top: 17px; padding: 10px 12px; border: 1px solid transparent; border-radius: 7px;
-  background: color-mix(in srgb, var(--cx-ink) 10%, transparent); color: var(--cx-ink); font: 600 12px system-ui; cursor: pointer; }
-button:hover:not(:disabled) { background: color-mix(in srgb, var(--cx-ink) 16%, transparent); }
-button:disabled { opacity: .55; cursor: default; }
-/* Record and Stop: the Record red fill with white text and glyph in both modes (L-07, L-20). */
-#record { display: flex; align-items: center; justify-content: center; gap: 7px; background: var(--cx-record); color: var(--cx-on-record); }
-#record::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--cx-on-record); }
-#record[data-action="stop"]::before { border-radius: 1.5px; }
-#record:hover:not(:disabled) { background: var(--cx-record); filter: brightness(.9); }
-#record-tab-hint { margin: 7px 0 0; color: var(--cx-ink-3); font-size: 10px; line-height: 1.5; }
-#record-hint { margin: 7px 0 0; color: var(--cx-ink-2); font-size: 11px; line-height: 1.5; }
-button:focus-visible, summary:focus-visible { outline: 3px solid var(--cx-accent); outline-offset: 3px; }
-#reload-warning { margin: 7px 0 0; color: var(--cx-ink-3); font-size: 10px; line-height: 1.5; }
-#installation-warning { color: var(--cx-warn-ink); font-size: 11px; line-height: 1.6; }
-#action-error, #record-error { color: var(--cx-error); font-size: 12px; line-height: 1.5; }
-footer { padding: 15px 22px 20px; border-top: 1px solid var(--cx-line); }
-footer > p { margin: 0 0 14px; font-size: 12px; color: var(--cx-ink-2); line-height: 1.6; }
-summary { width: fit-content; cursor: pointer; color: var(--cx-ink-3); font-size: 11px; }
-#diagnostics { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--cx-ink-2); font-size: 10px; line-height: 1.65; }
-#copy { margin-top: 5px; width: auto; padding: 7px 10px; font-size: 11px; }
-#copy-result { color: var(--cx-ink-2); font-size: 11px; }
 [hidden] { display: none !important; }
+html { width: 376px; max-width: 100%; }
+body, h1, h2, p { margin: 0; overflow-wrap: anywhere; }
+header, #card, #connection, #status, #detect-site-label, #divider, .copy-row {
+  display: flex; align-items: center; gap: 8px;
+}
+header { padding: 14px 22px 10px; gap: 3px; flex-wrap: wrap; border-bottom: 1px solid var(--cx-line); }
+.mark { width: 36px; height: 36px; margin: -3px 0 -3px -7px; }
+.wordmark { font: 600 20px/1.15 system-ui; letter-spacing: -0.01em; }
+#connection { margin-left: auto; font-size: 11px; color: var(--cx-ink-2); gap: 6px; }
+#connection::before, #status::before {
+  content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--cx-ink-3);
+}
+main { padding: 14px 22px 22px; }
+#status { font-size: 16px; }
+#status::before { width: 9px; height: 9px; }
+#connection[data-connected="true"]::before, [data-tone="good"] #status::before { background: var(--cx-success); }
+[data-tone="rec"] #status::before { background: var(--cx-record-ink); }
+[data-tone="warning"] #status::before { background: var(--warning-dot, var(--cx-warn-ink)); }
+button { width: 100%; min-height: 37px; border: 0; border-radius: 7px; padding: 6px;
+  background: var(--fill); color: var(--cx-ink); font: 600 12px system-ui; cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+button:enabled:hover { filter: brightness(1.15); }
+button:focus-visible, summary:focus-visible, input:focus-visible { outline: 2px solid var(--cx-ink); outline-offset: 2px; }
+#recheck { flex: none; width: 30px; min-height: 30px; margin-left: auto; color: var(--cx-ink-2); }
+svg { display: block; }
+.chip { margin-top: 5px; background: var(--fill); border-radius: 8px; padding: 8px 11px; }
+.tab { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 9px; }
+#tab-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#site { grid-column: 2; color: var(--cx-ink-2); }
+#globe { color: var(--cx-ink-2); }
+#detect-site-label { margin-top: 10px; cursor: pointer; justify-content: space-between; }
+#detect-site { appearance: none; margin: 0; flex: none; width: 30px; padding: 3px; border-radius: 12px; background: var(--cx-ink-3); cursor: pointer; }
+#detect-site::before { display: block; content: ""; width: 12px; height: 12px; border-radius: 50%; background: var(--paper); }
+#detect-site:checked { background: var(--cx-ink); }
+#detect-site:checked::before { margin-left: auto; }
+#explanation, #participants { margin-top: 9px; color: var(--cx-ink-2); line-height: 1.55; }
+#actions:not(:has(button:not([hidden]))) { display: none; }
+#actions { margin-top: 18px; }
+#reload { background: var(--cx-ink); color: var(--paper); }
+#reload:not([hidden]) ~ #record { margin-top: 8px; }
+#record { background: var(--cx-record); color: var(--cx-on-record); }
+#record::before { content: ""; display: inline-block; width: 9px; height: 9px; background: currentColor; margin-right: 6px; border-radius: 50%; }
+#record[data-action="stop"]::before { border-radius: 1px; }
+#divider { margin: 12px 0; justify-content: center; color: var(--cx-ink-3); font-size: 11px; gap: 10px; }
+#divider::before, #divider::after { content: ""; height: 1px; background: var(--cx-line); flex: 1; }
+.hint, .error { margin-top: 6px; font-size: 11px; color: var(--cx-ink-3); text-align: center; }
+.error, #installation-warning { color: var(--cx-warn-ink); }
+#installation-warning { background: var(--cx-warn-tint); padding: 8px 10px; margin-bottom: 10px; border-radius: 7px; }
+footer { border-top: 1px solid var(--cx-line); padding: 13px 22px 18px; color: var(--cx-ink-3); font-size: 11px; line-height: 1.5; }
+#privacy { float: left; }
+summary { width: fit-content; margin-left: auto; text-align: right; list-style: none; cursor: pointer; color: var(--cx-ink-2); }
+summary::after { content: ""; display: inline-block; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); margin: 0 2px 3px 7px; }
+details[open] summary::after { transform: rotate(225deg); margin-bottom: 0; }
+.copy-row { clear: both; padding-top: 12px; }
+#copy { width: auto; padding: 7px 10px; min-height: 30px; font-size: 11px; }
+#diagnostics { white-space: pre-wrap; color: var(--cx-ink-2); font-size: 10px; }
+footer::after { content: ""; clear: both; display: block; }
 </style></head><body>
 <header>
-  <svg class="mark" aria-hidden="true" viewBox="0 0 16 16" fill="none"
-       stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-    <path d="M5.26 14.53A3 3 0 0 1 10.74 14.53
-             M2.97 12.48A6 6 0 0 1 13.03 12.48
-             M1.98 9.06A9 9 0 0 1 14.02 9.06
-             M4.29 4.34A12 12 0 0 1 11.71 4.34
-             M8 3.75V2"/>
+  <svg class="mark" aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="5.4" stroke-linecap="round">
+    <g transform="translate(50 50) scale(1.17) translate(-50 -58.15)">
+      <path d="M42.48 85.26A8 8 0 0 1 57.52 85.26
+               M35.87 80.49A16 16 0 0 1 64.13 80.49
+               M30.58 73.89A24 24 0 0 1 69.42 73.89
+               M27.77 64.98A32 32 0 0 1 72.23 64.98
+               M28.80 54.08A40 40 0 0 1 71.20 54.08
+               M36.77 41.86A48 48 0 0 1 63.23 41.86 M50 38L50 31"/>
+    </g>
   </svg>
-  <h1 class="wordmark">Zirmeto</h1>
-  <span class="subtitle">Browser companion</span>
+  <h1 class="wordmark">zirmeto</h1>
+  <span id="connection">Not checked</span>
 </header>
-<p id="connection">Checking the app connection…</p>
 <main id="tab-status" aria-busy="true">
- <div class="eyebrow">This tab</div><p id="tab-title">Checking this tab…</p><p id="site"></p>
- <section class="card" id="card" aria-live="polite" aria-atomic="true"><h2 id="status">Checking meeting detection…</h2><p id="explanation"></p></section>
- <section id="participants" hidden><div class="eyebrow">In this call</div><ul id="participant-list"></ul></section>
- <label id="detect-site-label" hidden><input id="detect-site" type="checkbox"> Detect calls on this site</label>
- <button id="recheck">Check again</button>
- <p id="installation-warning" hidden>Some audio capture files could not be read. See connection details; this check does not determine page readiness.</p>
- <p id="recording-note">Start recording asks the Zirmeto app on this computer to record this tab.</p>
- <button id="record" hidden disabled aria-describedby="record-hint">Start recording</button><p id="record-hint" hidden></p>
- <button id="record-tab" hidden>Record the whole tab instead</button><p id="record-tab-hint" hidden></p>
- <p id="record-error" role="status" hidden></p>
- <button id="reload" hidden>Reload meeting tab</button><p id="reload-warning" hidden>Reloading briefly disconnects you from the call.</p>
- <p id="action-error" role="status" hidden></p>
+ <p id="installation-warning" hidden>Part of the extension couldn't be read, so recording may not work. Open Details to see more.</p>
+ <div id="card">
+   <h2 id="status" aria-live="polite">Checking this tab…</h2>
+   <button id="recheck" title="Check again" aria-label="Check again">
+     <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10a8 8 0 1 0 0 5M20 4v6h-6"/></svg>
+   </button>
+ </div>
+ <div class="chip">
+   <div class="tab">
+     <img id="favicon" width="16" height="16" alt="" referrerpolicy="no-referrer" hidden>
+     <svg id="globe" aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><circle cx="8" cy="8" r="7"/><ellipse cx="8" cy="8" rx="3" ry="7"/><path d="M1 8h14"/></svg>
+     <p id="tab-title"></p><p id="site"></p>
+   </div>
+   <label id="detect-site-label" hidden>Detect calls on this site<input id="detect-site" type="checkbox" role="switch"></label>
+   <p class="error" id="site-error" role="status" hidden></p>
+ </div>
+ <p id="participants" hidden></p>
+ <p id="explanation"></p>
+ <div id="actions">
+   <button id="reload" hidden>Reload tab</button>
+   <p class="error" id="action-error" role="status" hidden></p>
+   <button id="record" hidden disabled aria-describedby="record-hint">Start recording</button>
+   <p class="error" id="record-error" role="status" hidden></p>
+   <p class="hint" id="record-hint" hidden></p>
+   <div id="divider" hidden>or</div>
+   <button id="record-tab" hidden aria-describedby="record-tab-hint">Record the whole tab instead</button>
+   <p class="error" id="tab-error" role="status" hidden></p>
+   <p class="hint" id="record-tab-hint" hidden></p>
+ </div>
 </main>
 <footer>
- <p>Automatic recording and saved recordings are managed in the Zirmeto app.</p>
- <p id="privacy">Recordings are still saved on this computer, in your Zirmeto Library. Nothing is uploaded.</p>
- <details><summary>Connection details</summary><pre id="diagnostics">Checking…</pre><button id="copy" disabled>Copy diagnostics</button><p id="copy-result" role="status" hidden></p></details>
+ <p id="privacy">Saved in the Zirmeto app on this computer.<br>Nothing is uploaded.</p>
+ <details><summary>Details</summary>
+   <div class="copy-row"><button id="copy" disabled>Copy diagnostics</button><span id="copy-result" role="status" hidden></span></div>
+   <pre id="diagnostics">Checking…</pre>
+ </details>
 </footer>
 <script type="module" src="popup.js"></script></body></html>

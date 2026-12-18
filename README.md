@@ -233,22 +233,23 @@ and request handling.
 
 ### brand and shared copy (D-976)
 
-The popup header shows the four-arc Pinecone in ink (D-1567, 26 px) beside the
-Zirmeto wordmark (shared UX L-04, L-15). Every colour is a shared UX brand
+The popup header shows the six-arc Pinecone in ink (D-1604, 36 px) beside the
+lowercase zirmeto wordmark. Every colour is a shared UX brand
 role: `extension/brand-tokens.css` is generated from the vendored
 `ux/brand/tokens.json` by `python3 tools/brand-tokens.py --write`, light on
 `:root` and dark under `prefers-color-scheme: dark`; the popup holds no colour
 literal. Start and Stop use the Record red (L-20), secondary buttons ink at 10%
 (L-54).
 
-The extension ships an English manifest and popup. The popup uses three
+The extension ships an English manifest and popup. The popup uses two
 English strings verbatim from the shared catalog.
 
 | Popup text | shared UX key |
 | --- | --- |
 | Browser companion | `settings.tab.browserCompanion` |
 | Detect calls on this site | `companion.detectCallsOnSite` |
-| Recordings are still saved on this computer, in your Zirmeto Library. Nothing is uploaded. | `companion.privacy.folder` with a generic Library label (the extension cannot know the selected path) |
+
+D-1604 supplies the compact footer and the popup-specific status and action text.
 
 The catalog shares the UX pin below. The alignment tests also check that each entry has translations for Italian,
 French, Spanish, Brazilian Portuguese and European Portuguese in the catalog.

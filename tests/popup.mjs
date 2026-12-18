@@ -61,12 +61,12 @@ try {
   page.evaluate=async(...args)=>{const result=await evaluate(...args);await evaluate(()=>fixture.push?.());return result;};
   await page.goto(`http://127.0.0.1:${server.address().port}/popup.html`);
   await page.locator('main[aria-busy="false"]').waitFor();
-  assert.equal(await page.locator('#status').textContent(),'No meeting sources detected');
+  assert.equal(await page.locator('#status').textContent(),'No call on this tab');
   await brandLook(page,'light');
   assert.equal(await page.locator('#tab-title').textContent(),'Generated meeting <script>');
-  // Without an opted-in app, Start is visible but disabled and says why.
+  // No call yet. Start stays visible but disabled.
   assert.equal(await page.locator('#record').isDisabled(),true);
-  assert.match(await page.locator('#record-hint').textContent(),/cannot start recordings from the browser/);
+  assert.equal(await page.locator('#record-hint').isVisible(),false);
   await recordFlow(page);
   await page.evaluate(()=>fixture.status.browserHealth.tabs=[{tabId:3,state:'reloadRequired'},{tabId:7,state:'ready'}]);
   await page.getByRole('heading',{name:'Meeting sources detected',exact:true}).waitFor();
@@ -83,14 +83,14 @@ try {
   await page.locator('#recheck').click();
   await page.locator('#participants').waitFor({state:'visible'});
   assert.equal((await statusRequests()).filter(request=>request.fresh).length,2,'Check again asks for exactly one more page check');
-  assert.deepEqual(await page.locator('#participant-list li').allTextContents(),['Hypatia','<img src=x onerror=window.pwned=1>']);
+  assert.deepEqual(await page.locator('#participants bdi').allTextContents(),['Hypatia','<img src=x onerror=window.pwned=1>']);
   assert.equal(await page.evaluate(()=>window.pwned),undefined,'names render as text, never markup');
   assert.doesNotMatch(await page.locator('#diagnostics').textContent(),/Hypatia/);
   await page.evaluate(()=>{delete fixture.status.participants;delete fixture.status.tabEvidence;});
   await page.locator('#participants').waitFor({state:'hidden'});
   // Whole-tab fallback: visible, explicit, handled by the browser alone; its Stop is direct as well.
   assert.equal(await page.locator('#record-tab').isVisible(),true);
-  assert.match(await page.locator('#record-tab-hint').textContent(),/one stereo track, not separate participants/);
+  assert.match(await page.locator('#record-tab-hint').textContent(),/Your voice won't be recorded/);
   await page.locator('#record-tab').click();
   await page.waitForFunction(()=>fixture.requests.some(r=>r.type==='start'));
   assert.deepEqual(await evaluate(()=>fixture.requests.find(r=>r.type==='start')),{target:'background',type:'start',mode:'tab',tabId:7});
@@ -115,9 +115,8 @@ try {
     fixture.status.browserHealth.tabs=[{tabId:7,state:'reloadRequired'}];
     fixture.captures=[{tabId:3,recording:true,tracks:1},{tabId:7,recording:true,tracks:2}];
   });
-  await page.getByRole('heading',{name:'Browser capture is active',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Recording this call',exact:true}).waitFor();
   assert.equal(await page.locator('#reload').isVisible(),false,'a second active capture must not offer reload');
-  assert.match(await page.locator('#recording-note').textContent(),/2 browser audio tracks/);
   assert.ok(await page.evaluate(()=>fixture.requests.filter(r=>r.type==='status').every(r=>r.tabId===7)));
   await page.evaluate(()=>{fixture.captures=[{tabId:3,recording:true,tracks:1}];fixture.status.browserHealth.tabs=[{tabId:7,state:'ready'}]});
   await page.getByRole('heading',{name:'Meeting sources detected',exact:true}).waitFor();
@@ -125,8 +124,8 @@ try {
   await page.getByRole('heading',{name:'Preparing browser capture…',exact:true}).waitFor();
   assert.equal(await page.locator('#reload').isVisible(),false);
   await page.evaluate(()=>{delete fixture.captures;fixture.status.browserHealth.tabs=[{tabId:3,state:'ready'},{tabId:7,state:'reloadRequired'}]});
-  await page.getByRole('button',{name:'Reload meeting tab',exact:true}).waitFor();
-  assert.match(await page.locator('#reload-warning').textContent(),/briefly disconnects/);
+  await page.getByRole('button',{name:'Reload tab',exact:true}).waitFor();
+  assert.match(await page.locator('#explanation').textContent(),/drops the call/);
   await page.evaluate(()=>fixture.reloadError='Stop and save the recording before reloading its tab.');
   await page.locator('#reload').click();
   await page.getByText('Stop and save the recording before reloading its tab.',{exact:true}).waitFor();
@@ -136,19 +135,19 @@ try {
   await page.getByRole('heading',{name:'Meeting sources detected',exact:true}).waitFor();
   assert.equal(await page.locator('#action-error').isVisible(),false);
   await page.evaluate(()=>{delete fixture.reloadError;fixture.status.browserHealth.tabs=[{tabId:7,state:'reloadRequired'}]});
-  await page.getByRole('button',{name:'Reload meeting tab',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Reload tab',exact:true}).waitFor();
   await page.locator('#reload').click();
-  await page.getByRole('heading',{name:'Tab reloaded · rejoin your call',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Tab reloaded',exact:true}).waitFor();
   const polls=await page.evaluate(()=>fixture.requests.filter(r=>r.type==='status').length);
   for(let notice=1;notice<=2;notice++){ // two worker change notices, each answered by one refresh
     await evaluate(()=>fixture.push());
     await page.waitForFunction(([count,wanted])=>fixture.requests.filter(r=>r.type==='status').length>=count+wanted,[polls,notice]);
   }
-  assert.equal(await page.locator('#status').textContent(),'Tab reloaded · rejoin your call','guidance survives refreshes without new evidence');
+  assert.equal(await page.locator('#status').textContent(),'Tab reloaded','guidance survives refreshes without new evidence');
   await page.evaluate(()=>fixture.status.browserHealth.tabs=[{tabId:7,state:'ready'}]);
   await page.getByRole('heading',{name:'Meeting sources detected',exact:true}).waitFor();
   await page.evaluate(()=>fixture.status.browserHealth.tabs=[]);
-  await page.getByRole('heading',{name:'No meeting sources detected',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'No call on this tab',exact:true}).waitFor();
   assert.deepEqual(await page.evaluate(()=>fixture.requests.filter(r=>r.type==='reloadMeetingTab').map(r=>r.tabId)),[7,7]);
   await page.locator('summary').click();
   await page.locator('#copy').click();
@@ -175,69 +174,68 @@ try {
   await brandLook(page,'dark');
   await page.screenshot({path:path.join(root,'artifacts/popup-dark.png'),fullPage:true});
   await page.evaluate(()=>{fixture.status.browserHealth.tabs=[{tabId:7,state:'reloadRequired'}];fixture.reloadError='Generated reload refusal'});
-  await page.getByRole('button',{name:'Reload meeting tab',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Reload tab',exact:true}).waitFor();
   await page.locator('#reload').click();
   await page.getByText('Generated reload refusal',{exact:true}).waitFor();
   await page.evaluate(()=>fixture.statusError='Generated worker failure');
-  await page.getByRole('heading',{name:'Meeting detection is unavailable',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Can\'t check this tab',exact:true}).waitFor();
   assert.equal(await page.locator('#reload').isVisible(),false);
   assert.equal(await page.locator('#connection').getAttribute('data-connected'),'false');
-  assert.match(await page.locator('#recording-note').textContent(),/unavailable/);
   assert.equal(await page.locator('#action-error').isVisible(),false,'worker failure clears stale action refusal');
   assert.equal(await page.locator('#record-tab').isVisible(),false,'no stale whole-tab button under a status error');
   assert.equal(await page.locator('#participants').isVisible(),false,'no stale roster under a status error');
   await page.evaluate(()=>{delete fixture.statusError;fixture.status.browserHealth.tabs=[{tabId:7,state:'ready'}]});
   await page.getByRole('heading',{name:'Meeting sources detected',exact:true}).waitFor();
   await page.evaluate(()=>fixture.statusNeverResolves=true);
-  await page.getByRole('heading',{name:'Meeting detection is unavailable',exact:true}).waitFor();
-  assert.match(await page.locator('#explanation').textContent(),/did not answer in time/);
+  await page.getByRole('heading',{name:'Can\'t check this tab',exact:true}).waitFor();
+  assert.match(await page.locator('#explanation').textContent(),/didn't answer/);
   assert.equal(await page.locator('#connection').getAttribute('data-connected'),'false');
   assert.equal(await page.evaluate(()=>fixture.requests.some(r=>r.type==='start'||r.type==='stop')),false,'the popup never uses the direct capture RPC');
   // A failed opening check is spent: the next worker push is an ordinary refresh, never a second page inspection.
   const failed=await context.newPage();
   await failed.addInitScript(()=>{fixture.statusError='Generated opening failure'});
   await failed.goto(`http://127.0.0.1:${server.address().port}/popup.html`);
-  await failed.getByRole('heading',{name:'Meeting detection is unavailable',exact:true}).waitFor();
+  await failed.getByRole('heading',{name:'Can\'t check this tab',exact:true}).waitFor();
   await failed.evaluate(()=>{delete fixture.statusError;fixture.push()});
   await failed.waitForFunction(()=>fixture.requests.filter(r=>r.type==='status').length>=2);
   assert.deepEqual(await failed.evaluate(()=>fixture.requests.filter(r=>r.type==='status').map(r=>r.fresh===true)),[true,false],
     'only the first request asked for a page check');
   await failed.close();
+  await checkLayout(context, page.url());
   assert.deepEqual(errors,[]);
   await context.close();
   console.log('PASS popup: Start/Stop asks the app for the current tab with reasons and feedback, current-tab health/reload, refused reload, honest recovery, copy without meeting URLs, connection loss, light/dark rendering');
 } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}
 
-// D-1567: the Pinecone mark and Zirmeto wordmark head the popup, and the drawn colours are the
+// D-1604: the Pinecone mark and Zirmeto wordmark head the popup, and the drawn colours are the
 // shared UX brand roles in the active mode (vendored ux/brand/tokens.json via brand-tokens.css).
 async function brandLook(page,mode){
-  assert.equal(await page.locator('header h1').textContent(),'Zirmeto');
+  assert.equal(await page.locator('header h1').textContent(),'zirmeto');
   const mark=await page.locator('header svg.mark').evaluate(svg=>{
     const {width,height}=svg.getBoundingClientRect();
     return {width,height,stroke:getComputedStyle(svg.querySelector('path')).stroke,
       background:getComputedStyle(svg).backgroundColor};
   });
-  assert.deepEqual(mark,{width:26,height:26,stroke:rgb(tokens.ink[mode]),background:'rgba(0, 0, 0, 0)'});
-  assert.equal(await page.locator('header h1').evaluate(e=>getComputedStyle(e).fontSize),'18px','wordmark at 18');
-  assert.equal(await page.locator('header h1').evaluate(e=>getComputedStyle(e).fontWeight),'500','wordmark medium');
+  assert.deepEqual(mark,{width:36,height:36,stroke:rgb(tokens.ink[mode]),background:'rgba(0, 0, 0, 0)'});
+  assert.equal(await page.locator('header h1').evaluate(e=>getComputedStyle(e).fontSize),'20px','wordmark at 20');
+  assert.equal(await page.locator('header h1').evaluate(e=>getComputedStyle(e).fontWeight),'600','wordmark semibold');
   const look=await page.evaluate(()=>{const css=selector=>getComputedStyle(document.querySelector(selector));
     return {ground:css('html').backgroundColor,ink:css('html').color,record:css('#record').backgroundColor,
       onRecord:css('#record').color,card:css('#card').backgroundColor,tone:document.querySelector('#card').dataset.tone};});
-  assert.equal(look.ground,rgb(tokens.raised[mode]));
+  if(mode==='light') assert.equal(look.ground,rgb(tokens.surface.light));
   assert.equal(look.ink,rgb(tokens.ink[mode]));
   assert.equal(look.record,rgb(tokens.record[mode]),'Start is the Record red');
   assert.equal(look.onRecord,rgb(tokens['on-record'][mode]));
-  const card={neutral:'sunken',good:'success-tint',warning:'warn-tint'}[look.tone||'neutral'];
-  assert.equal(look.card,rgb(tokens[card][mode]),`${look.tone} card is ${card}`);
+  assert.equal(look.card,'rgba(0, 0, 0, 0)');
 }
 function rgb(hex){const [r,g,b]=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16));return `rgb(${r}, ${g}, ${b})`;}
 
 async function recordFlow(page){
-  await page.evaluate(()=>{fixture.status.appRecording='disconnected';fixture.status.browserHealth.tabs=[{tabId:7,state:'ready'}]});
-  await page.getByText('Open Zirmeto to record from the browser.',{exact:true}).waitFor();
+  await page.evaluate(()=>{fixture.status.browserHealth.nativeControl='disconnected';fixture.status.appRecording='disconnected';fixture.status.browserHealth.tabs=[{tabId:7,state:'ready'}]});
+  await page.getByText('App not open',{exact:true}).waitFor();
   assert.equal(await page.locator('#record').isDisabled(),true);
-  await page.evaluate(()=>{fixture.status.appRecording='available';fixture.status.browserHealth.tabs=[]});
-  await page.getByText(/Join the call first/).waitFor();
+  await page.evaluate(()=>{fixture.status.browserHealth.nativeControl='connected';fixture.status.appRecording='available';fixture.status.browserHealth.tabs=[]});
+  await page.getByText(/Join a call/).waitFor();
   assert.equal(await page.locator('#record').isDisabled(),true);
   // A refusal from Zirmeto stays visible and the button stays usable.
   await page.evaluate(()=>{fixture.status.browserHealth.tabs=[{tabId:7,state:'ready'}];
@@ -271,15 +269,14 @@ async function recordFlow(page){
   await start.click();
   await page.getByRole('button',{name:'Starting…',exact:true}).waitFor();
   assert.equal(await page.locator('#record').isDisabled(),true);
-  assert.equal(await page.locator('#status').textContent(),'Asking Zirmeto to start recording…');
+  assert.equal(await page.locator('#status').textContent(),'Starting the recording…');
   // The whole card renders the pending state, not just the heading and button.
   assert.equal(await page.locator('#card').getAttribute('data-tone'),'neutral');
-  assert.match(await page.locator('#explanation').textContent(),/Waiting for it to confirm/);
-  assert.equal(await page.locator('#recording-note').textContent(),'Recording is not yet confirmed');
+  assert.match(await page.locator('#explanation').textContent(),/Waiting for the Zirmeto app to confirm/);
   assert.equal(await page.locator('#reload').isVisible(),false);
   assert.equal(await page.locator('#record-error').isVisible(),false,'a new click clears the old refusal');
   await page.evaluate(()=>window.finishRecord());
-  await page.getByRole('heading',{name:'Asking Zirmeto to start recording…',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Starting the recording…',exact:true}).waitFor();
   await page.evaluate(()=>{fixture.captures=[{tabId:7,recording:true,tracks:2}]});
   const stop=page.getByRole('button',{name:'Stop recording',exact:true});
   await stop.waitFor();
@@ -293,5 +290,75 @@ async function recordFlow(page){
   assert.deepEqual(await page.evaluate(()=>fixture.requests.filter(r=>r.type==='recordRequest').map(({action,tabId})=>({action,tabId}))),
     [{action:'start',tabId:7},{action:'start',tabId:7},{action:'start',tabId:7},{action:'stop',tabId:7}]);
   await page.evaluate(()=>{delete fixture.captures;delete fixture.recordReply;delete fixture.status.appRecording;fixture.status.browserHealth.tabs=[]});
-  await page.getByRole('heading',{name:'No meeting sources detected',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'No call on this tab',exact:true}).waitFor();
+}
+
+// Exercise the actual popup at Chrome's width with the reference twelve-name roster.
+async function checkLayout(context, url) {
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.locator('main[aria-busy="false"]').waitFor();
+  const names = 'Silvio Chris Luca Marta Jonas Priya Tomás Aiko Ben Leila Oskar Wen'.split(' ');
+  const recording = {recording:true, tracks:2};
+  const offline = {appRecording:'disconnected'};
+  const site = {site:'example.test', builtin:false};
+  const states = [
+    ['Call found'], ['Recording this call',recording], ['No call on this tab',{},null,'inactive'],
+    ['Open Zirmeto to record',offline], ['Reload this tab to record',{},'reloadRequired'],
+    ['Call found, one side silent',{},'ready','unknown'],
+    ["Your microphone isn't confirmed",{},'ready','unknown',{unverifiedMicSenderObserved:true}],
+    ['Not confirmed as a call',{},null,'unknown'], ['Checking this tab…',{},'checking'],
+    ['Starting the recording…',{recordRequest:{action:'start'}}],
+    ['Saving the recording…',{...recording,stopping:true}],
+    ['Recording, no sound yet',{...recording,tracks:0}],
+    ['Click in the call to allow sound',{...recording,failedSources:['x'],audioBlocked:true}],
+    ['Recording this call',{...recording,...offline}], ['Call found',{otherCapture:true}],
+    ['Update Zirmeto to record',{appRecording:'unsupported'}],
+    ['Allow Zirmeto on this site',{siteAccess:false},'reloadRequired'],
+    ['Reload to detect calls here',{},'ready','unknown',{transport:{documentStart:false}}],
+    ['Whole-tab recording only',{},'unavailable'],
+    ['No call on this tab',{...site,siteEnabled:false},null,'inactive'],
+    ['Call found',{...site,siteEnabled:true}],
+    ['Call found',{filesOk:false}],
+  ];
+  for (const mode of ['dark','light']) {
+    await page.emulateMedia({colorScheme:mode});
+    for (const [title,extra={},row='ready',state='active',evidence={}] of states) {
+      await page.evaluate(({extra,row,state,evidence,names})=>{
+        fixture.tab.title='A long tab title '.repeat(20);
+        fixture.status={tabId:7,appRecording:'available',participants:names,...extra,
+          browserHealth:{nativeControl:extra.appRecording==='disconnected'?'disconnected':'connected',
+            filesOk:extra.filesOk!==false,tabs:row?[{tabId:7,state:row}]:[]},
+          tabEvidence:{tabId:7,callEvidence:{state},...evidence}};
+        document.querySelector('#recheck').click();
+      },{extra,row,state,evidence,names});
+      await page.locator('main[aria-busy="false"]').waitFor();
+      assert.equal(await page.locator('#status').textContent(), title);
+      const size=await page.locator('body').boundingBox();
+      assert.equal(size.width,376);
+      assert.ok(size.height<600,mode+' '+title+' height '+size.height);
+      if (row==='ready') assert.deepEqual(await page.locator('#participants bdi').allTextContents(),names);
+      if (title==='Reload this tab to record') {
+        const dot=await page.locator('#status').evaluate(e=>getComputedStyle(e,'::before').backgroundColor);
+        assert.equal(dot,rgb(tokens['warn-ink'].dark));
+      }
+      if (extra.site) assert.equal(await page.getByRole('switch').isChecked(),extra.siteEnabled);
+      if (extra.filesOk===false) assert.ok(await page.locator('#installation-warning').isVisible());
+    }
+  }
+  await page.evaluate(()=>{
+    fixture.recordReply=()=>({code:'timeout',error:'Zirmeto did not answer in time. Check the Zirmeto app.'});
+    fixture.tab.favIconUrl='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>';
+    fixture.push();
+  });
+  await page.locator('#favicon').waitFor();
+  assert.equal(await page.locator('#globe').isVisible(),false);
+  await page.locator('#record').click();
+  await page.getByText("Zirmeto didn't answer in time. Check the app.").waitFor();
+  assert.ok((await page.locator('body').boundingBox()).height<600);
+  await page.evaluate(()=>{fixture.tab.url='chrome://newtab';delete fixture.tab.favIconUrl;fixture.push()});
+  await page.getByRole('heading',{name:"This page can't be recorded"}).waitFor();
+  await page.locator('#globe').waitFor();
+  assert.equal(await page.locator('#actions').isVisible(),false);
+  await page.close();
 }

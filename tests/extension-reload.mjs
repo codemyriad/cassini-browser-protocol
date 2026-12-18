@@ -163,7 +163,7 @@ try {
   const readEvidence = () => popup.evaluate(tabId => chrome.runtime.sendMessage({target:'background',type:'status',tabId}), tabId);
   await observed(async () => (await readEvidence()).tabEvidence?.callEvidence.state === 'active', 'connected remote audio on repaired page');
   await recheckPopup(popup);
-  assert.equal(await popup.locator('#status').textContent(), 'Interactive media session detected');
+  assert.equal(await popup.locator('#status').textContent(), 'Open Zirmeto to record');
   assert.equal((await readEvidence()).tabEvidence.transport.page, 'ready');
   const started = await popup.evaluate(() => chrome.runtime.sendMessage({target:'background',type:'start',mode:'tracks'}));
   assert.equal(started.recording, true, JSON.stringify(started));
@@ -173,7 +173,7 @@ try {
   let power = 0;
   for (let i=0;i<pcm.length;i+=2) power += (pcm.readInt16LE(i)/32768)**2;
   assert.ok(power/(pcm.length/2) > 0.001, 'reconnected worker must receive non-silent remote audio');
-  await popup.getByRole('heading',{name:'Browser capture is active',exact:true}).waitFor();
+  await popup.getByRole('heading',{name:'Recording this call',exact:true}).waitFor();
   assert.equal(await popup.locator('#reload').isVisible(),false);
   // The fixture host never opts in to popup-record-v1: Stop is offered for this
   // tab's capture, but disabled with a reason rather than asking anyone.

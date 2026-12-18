@@ -212,7 +212,7 @@ async function inspectPopup(popup) {
     recordHidden: document.getElementById('record')?.hidden ?? null,
     recordDisabled: document.getElementById('record')?.disabled ?? null,
     recordAction: document.getElementById('record')?.dataset?.action || null,
-    participantsCount: document.querySelectorAll('#participant-list li').length,
+    participantsCount: document.querySelectorAll('#participants bdi').length,
   }));
 }
 
@@ -351,7 +351,7 @@ try {
   assert.equal(localTracks.length, 1, 'saved recording must contain 1 local track');
 
   const postStopPopup = await inspectPopup(popup);
-  assert.equal(postStopPopup.status, 'Interactive media session detected');
+  assert.equal(postStopPopup.status, 'Call found');
   assert.equal(postStopPopup.recordAction, 'start');
   assert.equal(postStopPopup.recordDisabled, false, 'manual Start must remain enabled after Stop without reload');
 
@@ -363,7 +363,7 @@ try {
   await leaveButton.waitFor({state: 'hidden', timeout: 15000});
   await controlEvent(()=>events.find(e=>e.type==='callEnded'&&e.callId===initialCallGen),'leave_ends_call',15000);
   await joinNextcloudTalk(meeting,{url:otherCallURL,name:'Zirmeto observer',muted:true});
-  assert.equal((await inspectPopup(popup)).status, 'No call in progress');
+  assert.equal((await inspectPopup(popup)).status, 'No call on this tab');
   assert.deepEqual(pageErrors, []);
   success = true;
   console.log(`PASS Nextcloud Talk ongoing-call recovery (${manifest.version}, ${Math.round((Date.now() - callStartMs) / 1000)} s call)`);
