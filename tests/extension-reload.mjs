@@ -265,7 +265,7 @@ try {
     return status.transitions?.some(event=>event.event==='hookUnavailable') && status.tabEvidence?.transport.page==='unavailable';
   }, 'incompatible live hook unavailable');
   await recheckPopup(recoveredPopup);
-  assert.equal(await recoveredPopup.locator('#status').textContent(), 'Separate tracks are unavailable on this tab');
+  assert.equal(await recoveredPopup.locator('#status').textContent(), 'Whole-tab recording only');
   assert.equal(await recoveredPopup.getByRole('button', {name:'Record the whole tab instead'}).isEnabled(), true);
   assert.equal(await recoveredPopup.locator('#reload').isVisible(), false);
   await legacyMeeting.reload();
