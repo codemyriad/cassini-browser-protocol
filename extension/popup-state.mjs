@@ -18,9 +18,12 @@ export function recordControl(result, tab, current) {
       'This version of Zirmeto cannot stop recordings from the browser. Stop it in the Zirmeto app.';
     return {action: 'stop', enabled: !hint, hint: hint || 'Stop here or in Zirmeto.', label: 'Stop recording'};
   }
-  const enabled = app === 'available' && current?.state === 'ready';
-  const hint = current?.state === 'checking' ? 'Ready in a moment.' : '';
-  return {action: 'start', enabled, hint, label: 'Start recording'};
+  const hint = result.browserHealth.nativeControl !== 'connected' || app === 'disconnected' ?
+    'Open Zirmeto and check the app connection.' :
+    app === 'unsupported' ? 'Update Zirmeto to start recording here.' :
+    current?.state === 'checking' ? 'Ready in a moment.' :
+    current?.state !== 'ready' ? 'Wait for call audio before starting.' : '';
+  return {action: 'start', enabled: !hint, hint, label: 'Start recording'};
 }
 
 // Whole-tab recording is always the person's explicit browser click: the app cannot obtain it.
@@ -45,7 +48,7 @@ export function popupState(result, tab, reloadedTabId = null) {
   const current = row || (['reloadRequired', 'checking'].includes(page) ? {state: page} : null);
   const record = recordControl(result, tab, current);
   const view = {connected, fileIssue: health?.filesOk === false, tone: 'neutral', reloadTabId: null,
-    connection: !health ? 'Not checked' : !connected ? 'App not open' :
+    connection: !health ? 'Not checked' : !connected ? 'App disconnected' :
       result.appRecording === 'unsupported' ? 'App needs an update' : 'App connected',
     participants: row?.state === 'ready' && evidence ? cleanParticipants(result.participants) : [], record, fallback: tabFallback(result, tab)};
   if (!health) return {...view, tone: 'warning', title: "Can't check this tab",
@@ -57,6 +60,8 @@ export function popupState(result, tab, reloadedTabId = null) {
   const request = mine && result.recordRequest?.action;
   if (request === 'start') return {...view, title: 'Starting the recording…',
     description: 'Waiting for the Zirmeto app to confirm.'};
+  if (mine && result.mode === 'tab' && result.recording && result.stopping)
+    return {...view, title: 'Stopping the whole-tab recording…', description: ''};
   if (request === 'stop' || (mine && result.recording && result.stopping))
     return {...view, title: 'Saving the recording…', description: 'Waiting for the Zirmeto app to finish.'};
 
@@ -70,6 +75,8 @@ export function popupState(result, tab, reloadedTabId = null) {
       description: result.stopping ? 'Waiting for the capture request to finish stopping.' :
         'Zirmeto has requested capture for this tab. Waiting for the browser to finish preparing it.',
       note: 'Audio capture is not yet confirmed'};
+    if (result.mode === 'tab' && !result.tracks) return {...view, tone: 'rec',
+      title: 'Recording, no sound yet', description: 'Waiting for sound from this tab.'};
     if (result.failedSources?.length) return result.audioBlocked ?
       {...view, tone: 'warning', title: 'Click in the call to allow sound',
         description: "The browser is holding back this call's sound. Click anywhere in the call and Zirmeto tries again."} :
@@ -83,6 +90,14 @@ export function popupState(result, tab, reloadedTabId = null) {
       description: connected ? '' : "The Zirmeto app isn't connected to the browser right now."};
   }
 
+  const verdict = callVerdict(result, tab, reloadedTabId, view, row, current, evidence);
+  if (!connected) verdict.description = [verdict.description,
+    "The app isn't connected, so the browser can't ask it to record."].filter(Boolean).join(' ');
+  return verdict;
+}
+
+function callVerdict(result, tab, reloadedTabId, view, row, current, evidence) {
+  const {record} = view;
   if (reloadedTabId === tab.id && !row) return {...view, title: 'Tab reloaded',
     description: 'Rejoin your call and it shows up here.'};
   const late = row?.state === 'ready' && evidence?.callEvidence.state === 'unknown' &&
@@ -92,7 +107,8 @@ export function popupState(result, tab, reloadedTabId = null) {
       record: {...record, hint: record.enabled ? '' : 'Allow site access first.'},
       description: 'In the browser\'s settings for this extension, choose "Always allow on this site". Then reload the tab and rejoin.'};
     if (late) return {...view, tone: 'warning', reloadTabId: tab.id, title: 'Reload to detect calls here',
-      description: "This tab was open before Zirmeto started, so it can't detect calls here. Reload, or start it yourself."};
+      description: "This tab was open before Zirmeto started, so it can't detect calls here." +
+        (record.enabled ? " Reload, or start it yourself." : "")};
     return {...view, tone: 'warning', reloadTabId: tab.id, record: null,
       title: 'Reload this tab to record', description: "Zirmeto can't reach this call yet. Check it is allowed on this site, then reload and rejoin. Reloading drops the call for a moment."};
   }
@@ -101,24 +117,23 @@ export function popupState(result, tab, reloadedTabId = null) {
   if (current?.state === 'checking') return {...view, title: 'Checking this tab…',
     description: 'Seeing whether Zirmeto can reach this call.'};
   if (evidence?.callEvidence.state === 'active') {
-    if (!connected) return {...view, tone: 'warning', title: 'Open Zirmeto to record',
-      description: "There is a call on this tab, but the Zirmeto app isn't open on this computer."};
-    if (result.appRecording === 'unsupported') return {...view, tone: 'warning', title: 'Update Zirmeto to record',
-      description: "This version of the app can't start a recording from the browser. Update it, or start the recording in the app."};
-    return {...view, tone: 'good', title: 'Call found', description: ''};
+    return {...view, tone: record.enabled ? 'good' : 'warning', title: 'Call found',
+      description: row?.state === 'ready' ? '' : "Call audio isn't available yet."};
   }
+  if (evidence?.callEvidence.state === 'inactive') return {...view, title: 'No call in progress',
+    description: 'Join a call and it shows up here.'};
   if (result.site && !result.builtin && !result.siteEnabled) return {...view, title: 'No call on this tab',
     description: "Zirmeto doesn't look for calls on this site yet. Turn it on if you hold calls here."};
   if (evidence?.callEvidence.state === 'unknown') {
     if (row?.state !== 'ready') return {...view, title: 'Not confirmed as a call',
-      description: "Calls where you only listen aren't recorded automatically. Start it yourself once there's sound."};
+      description: "Calls where you only listen aren't recorded automatically."};
     if (result.tabEvidence.unverifiedMicSenderObserved === true) return {...view, title: "Your microphone isn't confirmed",
       description: "Zirmeto hears the others and sees sound going out, but can't confirm it's your microphone. Your voice may be missing from the recording."};
     return {...view, title: 'Call found, one side silent',
-      description: "Zirmeto hasn't heard both sides yet, so it won't start by itself. Start it here if the microphone is muted on purpose."};
+      description: "Zirmeto hasn't heard both sides yet, so it won't start by itself." +
+        (record.enabled ? " Start it here if the microphone is muted on purpose." : "")};
   }
-  if (!evidence && row?.state === 'ready') return {...view, tone: 'good', title: 'Meeting sources detected',
-    description: connected ? 'The extension can reach audio sources on this page. You can start recording this tab.' :
-      'The extension can reach audio sources on this page. Open Zirmeto to connect the app before recording.'};
+  if (!evidence && row?.state === 'ready') return {...view, tone: record.enabled ? 'good' : 'neutral',
+    title: 'Meeting sources detected', description: 'The extension can reach audio sources on this page.'};
   return {...view, title: 'No call on this tab', description: 'Join a call and it shows up here.'};
 }

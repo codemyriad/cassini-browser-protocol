@@ -363,7 +363,7 @@ try {
   await leaveButton.waitFor({state: 'hidden', timeout: 15000});
   await controlEvent(()=>events.find(e=>e.type==='callEnded'&&e.callId===initialCallGen),'leave_ends_call',15000);
   await joinNextcloudTalk(meeting,{url:otherCallURL,name:'Zirmeto observer',muted:true});
-  assert.equal((await inspectPopup(popup)).status, 'No call on this tab');
+  assert.equal((await inspectPopup(popup)).status, 'No call in progress');
   assert.deepEqual(pageErrors, []);
   success = true;
   console.log(`PASS Nextcloud Talk ongoing-call recovery (${manifest.version}, ${Math.round((Date.now() - callStartMs) / 1000)} s call)`);

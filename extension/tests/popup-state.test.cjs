@@ -6,7 +6,7 @@ const status = (tabs = [], extra = {}) => ({browserHealth: {nativeControl: 'conn
 
 test('healthy source transport and unknown call evidence explain the listen-only limitation',async()=>{
   const {popupState}=await state;
-  const result=status([{tabId:7,state:'ready'}],{tabEvidence:{tabId:7,
+  const result=status([{tabId:7,state:'ready'}],{appRecording:'available',tabEvidence:{tabId:7,
     callEvidence:{state:'unknown',reason:'unverified'},captureCapability:{kind:'separated',assurance:'observed'}}});
   const view=popupState(result,tab);
   assert.equal(view.title,'Call found, one side silent');assert.match(view.description,/hasn't heard both sides.*muted on purpose/);
@@ -88,7 +88,7 @@ test('meeting detection remains visible when the native connection is unavailabl
   const result = status([{tabId:7,state:'ready'}]);result.browserHealth.nativeControl = 'disconnected';
   const view = popupState(result,tab);
   assert.equal(view.connected,false);assert.equal(view.title,'Meeting sources detected');
-  assert.match(view.description,/Open Zirmeto to connect/);
+  assert.match(view.description,/isn't connected/);
 });
 
 test('a pending Start is not active capture and cannot offer reload', async () => {
@@ -171,7 +171,7 @@ test('without a health row, this tab’s reload/checking evidence reaches the re
 
 test('a tab whose relay was injected after the page loaded asks for a reload instead of claiming only "unverified"',async()=>{
   const {popupState}=await state;
-  const evidence=documentStart=>status([{tabId:7,state:'ready'}],{tabEvidence:{tabId:7,transport:{page:'ready',documentStart},
+  const evidence=documentStart=>status([{tabId:7,state:'ready'}],{appRecording:'available',tabEvidence:{tabId:7,transport:{page:'ready',documentStart},
     callEvidence:{state:'unknown',reason:'unverified'},captureCapability:{kind:'separated',assurance:'observed'}}});
   const repaired=popupState(evidence(false),tab);
   assert.equal(repaired.title,'Reload to detect calls here');
@@ -265,11 +265,11 @@ test('the call verdict does not depend on the Zirmeto app being connected, open 
     captureCapability:{kind:'separated',assurance:'observed'}}});result.browserHealth.nativeControl=connection;return popupState(result,tab)};
   for (const connection of ['connected','disconnected']) {
     const active=make(connection,{state:'active',reason:'activeCall'});
-    assert.equal(active.title,connection==='connected'?'Call found':'Open Zirmeto to record');
+    assert.equal(active.title,'Call found');
     assert.equal(make(connection,{state:'unknown',reason:'unverified'}).title,'Call found, one side silent',connection);
   }
   const off=make('disconnected',{state:'active',reason:'activeCall'});
-  assert.match(off.description,/There is a call.*isn't open/);   // what the missing app means, not that the call is gone
+  assert.match(off.description,/isn't connected/);
   assert.doesNotMatch(off.title,/not connected|unavailable/i);
   // ...and says nothing about the app while it is connected.
   assert.doesNotMatch(make('connected',{state:'active',reason:'activeCall'}).description,/not connected/);
@@ -280,7 +280,7 @@ test('an ended call says no call is in progress instead of offering to record it
     const result=status([],{tabEvidence:{tabId:7,transport:{page:'ready'},callEvidence:{state:'inactive',reason:'callEnded'},
       captureCapability:{kind:'unknown',assurance:'unknown'}}});result.browserHealth.nativeControl=connection;
     const view=popupState(result,tab);
-    assert.equal(view.title,'No call on this tab',connection);assert.notEqual(view.tone,'good');
+    assert.equal(view.title,'No call in progress',connection);assert.notEqual(view.tone,'good');
     assert.doesNotMatch(view.description,/start recording this tab/i);
   }
 });
@@ -306,4 +306,43 @@ test('unverified outgoing audio explains the missing microphone provenance local
  const view=popupState(result,tab);
  assert.equal(view.title,"Your microphone isn't confirmed");
  assert.match(view.description,/Your voice may be missing/);
+});
+
+test('disabled Start explains the blocker and never invites a manual start', async () => {
+  const {popupState} = await state;
+  for (const appRecording of ['available', 'unsupported', 'disconnected']) {
+    for (const row of [null, 'checking', 'ready']) {
+      for (const verdict of ['active', 'unknown', 'inactive']) {
+        for (const documentStart of [true, false]) {
+          const result = status(row ? [{tabId: 7, state: row}] : [], {appRecording,
+            tabEvidence: {tabId: 7, transport: {documentStart}, callEvidence: {state: verdict}}});
+          if (appRecording === 'disconnected') result.browserHealth.nativeControl = 'disconnected';
+          const view = popupState(result, tab);
+          if (appRecording === 'disconnected') assert.match(view.description, /isn't connected/);
+          assert.equal(view.record.enabled, appRecording === 'available' && row === 'ready');
+          if (view.record.enabled) continue;
+          assert.match(view.record.hint, appRecording === 'unsupported' ? /Update/ :
+            appRecording === 'disconnected' ? /connection/ : row === 'checking' ? /moment/ : /audio/);
+          assert.doesNotMatch(view.description, /start it|you can start/i);
+          assert.notEqual(view.tone, 'good');
+          if (verdict === 'active' && !row) assert.match(view.description, /call audio/i);
+        }
+      }
+    }
+  }
+});
+
+test('whole-tab silence and direct Stop refer to the tab with or without the app link', async () => {
+  const {popupState} = await state;
+  for (const nativeControl of ['connected', 'disconnected']) {
+    const result = status([], {tabId: 7, recording: true, mode: 'tab', tracks: 0,
+      appRecording: nativeControl === 'connected' ? 'available' : 'disconnected'});
+    result.browserHealth.nativeControl = nativeControl;
+    const silent = popupState(result, tab);
+    assert.match(silent.description, /sound from this tab/);
+    const stopping = popupState({...result, stopping: true}, tab);
+    assert.match(stopping.title, /Stopping the whole-tab recording/);
+    assert.doesNotMatch(stopping.description, /app|call/i);
+    assert.equal(stopping.record.enabled, false);
+  }
 });

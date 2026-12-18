@@ -163,7 +163,7 @@ try {
   const readEvidence = () => popup.evaluate(tabId => chrome.runtime.sendMessage({target:'background',type:'status',tabId}), tabId);
   await observed(async () => (await readEvidence()).tabEvidence?.callEvidence.state === 'active', 'connected remote audio on repaired page');
   await recheckPopup(popup);
-  assert.equal(await popup.locator('#status').textContent(), 'Open Zirmeto to record');
+  assert.equal(await popup.locator('#status').textContent(), 'Call found');
   assert.equal((await readEvidence()).tabEvidence.transport.page, 'ready');
   const started = await popup.evaluate(() => chrome.runtime.sendMessage({target:'background',type:'start',mode:'tracks'}));
   assert.equal(started.recording, true, JSON.stringify(started));
