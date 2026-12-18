@@ -95,7 +95,7 @@ try{
  // opens its resources as an extension page, so bind that metadata query
  // before popup.js runs its initial open check.
  popup=await openPopupForTab(observer,id,row.tabId);
- assert.equal(await popup.locator('#status').textContent(),'Interactive media session detected');
+ assert.equal(await popup.locator('#status').textContent(),'Update Zirmeto to record');
  const beforeStart=await popup.evaluate(tabId=>chrome.runtime.sendMessage({target:'background',type:'status',tabId}),row.tabId);
  assert.ok(inventory().some(item=>item.tabId===row.tabId&&item.sourceCount>=2&&item.heard===true),
   'listen-only Talk retains both RTP sources without automatic admission');
@@ -104,7 +104,7 @@ try{
  const started=await until(()=>events.find(e=>e.type==='result'&&e.requestId===requestId),'native Start result');assert.equal(started.ok,true,JSON.stringify(started));
  const directory=started.status.path;
  await until(async()=>{try{const m=JSON.parse(await readFile(path.join(directory,'session.json'),'utf8'));return m.tracks.filter(t=>t.kind==='remote'&&t.frames>=t.sampleRate*2).length>=2&&m;}catch{return null;}},'two separately captured remote tracks');
- await popup.getByRole('heading',{name:'Browser capture is active',exact:true}).waitFor();
+ await popup.getByRole('heading',{name:'Recording this call',exact:true}).waitFor();
  // This control client never opts in to popup-record-v1: Stop is shown for the
  // tab's capture but disabled with a reason, and the popup asks nothing.
  const stopButton=popup.getByRole('button',{name:'Stop recording',exact:true});await stopButton.waitFor();
@@ -161,7 +161,7 @@ try{
  const active=await controlEvent(()=>inventory().find(item=>item.tabId===row.tabId&&item.callId&&item.sourceCount>=3),'four-person Talk call');
  assert.equal(active.hook,'ready');
  await recheckPopup(popup);
- assert.equal(await popup.locator('#status').textContent(),'Interactive media session detected');
+ assert.equal(await popup.locator('#status').textContent(),'Call found');
  // Compare actual native fields against another room on the SAME backend.
  // A common SFU certificate/CNAME/stream placeholder is not room identity.
  // Retain only numeric facts plus a private in-browser reference table, then
