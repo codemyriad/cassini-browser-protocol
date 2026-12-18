@@ -22,7 +22,7 @@ try {
   const context = await browser.newContext({viewport:{width:376,height:800},permissions:['clipboard-read','clipboard-write']});
   await context.addInitScript(() => {
     window.fixture = {requests:[], copies:[], tab:{id:7,title:'Generated meeting <script>',url:'https://example.test/call/private'},
-      status:{browserHealth:{extensionVersion:'0.2.20',nativeControl:'connected',worker:'ready',filesOk:true,tabs:[]}}};
+      status:{appRecording:'available',browserHealth:{extensionVersion:'0.2.20',nativeControl:'connected',worker:'ready',filesOk:true,tabs:[]}}};
     window.chrome = {
       tabs:{async query(){return [fixture.tab]}},
       runtime:{connect(){const listeners=[];const port={onMessage:{addListener:fn=>listeners.push(fn)},onDisconnect:{addListener(){}}};
@@ -66,7 +66,7 @@ try {
   assert.equal(await page.locator('#tab-title').textContent(),'Generated meeting <script>');
   // No call yet. Start stays visible but disabled.
   assert.equal(await page.locator('#record').isDisabled(),true);
-  assert.equal(await page.locator('#record-hint').isVisible(),false);
+  assert.match(await page.locator('#record-hint').innerText(),/call audio/);
   await recordFlow(page);
   await page.evaluate(()=>fixture.status.browserHealth.tabs=[{tabId:3,state:'reloadRequired'},{tabId:7,state:'ready'}]);
   await page.getByRole('heading',{name:'Meeting sources detected',exact:true}).waitFor();
@@ -232,7 +232,7 @@ function rgb(hex){const [r,g,b]=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16));re
 
 async function recordFlow(page){
   await page.evaluate(()=>{fixture.status.browserHealth.nativeControl='disconnected';fixture.status.appRecording='disconnected';fixture.status.browserHealth.tabs=[{tabId:7,state:'ready'}]});
-  await page.getByText('App not open',{exact:true}).waitFor();
+  await page.getByText('App disconnected',{exact:true}).waitFor();
   assert.equal(await page.locator('#record').isDisabled(),true);
   await page.evaluate(()=>{fixture.status.browserHealth.nativeControl='connected';fixture.status.appRecording='available';fixture.status.browserHealth.tabs=[]});
   await page.getByText(/Join a call/).waitFor();
@@ -303,8 +303,10 @@ async function checkLayout(context, url) {
   const offline = {appRecording:'disconnected'};
   const site = {site:'example.test', builtin:false};
   const states = [
-    ['Call found'], ['Recording this call',recording], ['No call on this tab',{},null,'inactive'],
-    ['Open Zirmeto to record',offline], ['Reload this tab to record',{},'reloadRequired'],
+    ['Call found'], ['Recording this call',recording], ['No call in progress',{},null,'inactive'],
+    ['Call found',offline], ['Reload this tab to record',{},'reloadRequired'],
+    ['Call found',{},null], ['Call found, one side silent',offline,'ready','unknown'],
+    ['Reload to detect calls here',offline,'ready','unknown',{transport:{documentStart:false}}],
     ['Call found, one side silent',{},'ready','unknown'],
     ["Your microphone isn't confirmed",{},'ready','unknown',{unverifiedMicSenderObserved:true}],
     ['Not confirmed as a call',{},null,'unknown'], ['Checking this tab…',{},'checking'],
@@ -313,11 +315,11 @@ async function checkLayout(context, url) {
     ['Recording, no sound yet',{...recording,tracks:0}],
     ['Click in the call to allow sound',{...recording,failedSources:['x'],audioBlocked:true}],
     ['Recording this call',{...recording,...offline}], ['Call found',{otherCapture:true}],
-    ['Update Zirmeto to record',{appRecording:'unsupported'}],
+    ['Call found',{appRecording:'unsupported'}],
     ['Allow Zirmeto on this site',{siteAccess:false},'reloadRequired'],
     ['Reload to detect calls here',{},'ready','unknown',{transport:{documentStart:false}}],
     ['Whole-tab recording only',{},'unavailable'],
-    ['No call on this tab',{...site,siteEnabled:false},null,'inactive'],
+    ['No call in progress',{...site,siteEnabled:false},null,'inactive'],
     ['Call found',{...site,siteEnabled:true}],
     ['Call found',{filesOk:false}],
   ];

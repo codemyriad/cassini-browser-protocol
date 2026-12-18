@@ -72,7 +72,7 @@ async function scenario(name,{room,enableLate,expected,roster}){
  }finally{await context?.close();for(const browser of others)await browser.close();}
 }
 try{
- assert.equal(await scenario('trusted',{room:callURL,enableLate:false,expected:'Open Zirmeto to record',roster:['Hypatia','Ibn al-Haytham']}),'Open Zirmeto to record');
- assert.equal(await scenario('reopened',{room:otherURL,enableLate:true,expected:'Open Zirmeto to record'}),'Open Zirmeto to record');
+ assert.equal(await scenario('trusted',{room:callURL,enableLate:false,expected:'Call found',roster:['Hypatia','Ibn al-Haytham']}),'Call found');
+ assert.equal(await scenario('reopened',{room:otherURL,enableLate:true,expected:'Call found'}),'Call found');
  console.log('PASS popup on a real Talk call: interactive session and participant names when trusted, live detection after enabling an already-open room');
 }finally{await rm(temporary,{recursive:true,force:true});}
