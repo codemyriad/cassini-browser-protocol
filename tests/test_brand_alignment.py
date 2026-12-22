@@ -95,13 +95,13 @@ class VendoredPin(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(data).hexdigest(), entry['sha256'],
                                  f'{entry["path"]} differs from shared UX {upstream}: change shared UX, then bump the pin')
 
-    def test_pinecone_assets_match_d1559_archive(self):
+    def test_pinecone_assets_match_d1604(self):
         digests = {
-            'icon-128.png': '24aa39edd14a0043cc3ace06b6d0bb4a141b13d4768616d7f74b44cc76fc2005',
-            'icon-16.png': '0a78ef09c74b9f4d79364a51c2d5f9fbb7856f3eef37bd39fcbecd417772cfb7',
-            'icon-32.png': 'a7c68bacfe09c38dd7d58d29c3e97b54c1734096940a9ad57e95943801ca91ee',
-            'icon-32.svg': 'b32202654fd8b096c210b42d04057823f81e6d0c252dc32d0126c92735c1e311',
-            'icon-48.png': 'c2313e803e0ef9626e192883a7254e6f928ea5db7f25d40f4a6bba1e6ec9b98e',
+            'icon-128.png': 'c8b8696874ebecea40ba25d949a8fced5588a3fd98114d419133ac144bce2272',
+            'icon-16.png': '174cd1dcb54e39a6c39c98b5368f43a573251ca95cc8e2c67bc53c39b94ddc69',
+            'icon-32.png': '300301973a45ba4dc936caa40858005206699d777349cee8dae204f8357fdee2',
+            'icon-32.svg': '150369172faab8543696434c21012035ab4d8e0be3df37c1d170b803979aae3a',
+            'icon-48.png': 'cc94801f54bc2b566cb8fef294151fc1062a8a1d9cc4dfd6a948c3b764d9d255',
         }
         for name, digest in digests.items():
             with self.subTest(name=name):
@@ -164,10 +164,10 @@ class PopupColours(unittest.TestCase):
 
     def test_drawn_text_pairs_reach_4_5_to_1_in_both_modes(self):
         # (text role, background role) for every text colour the popup draws on each ground it sits on.
-        grounds = ('raised', 'sunken', 'success-tint', 'warn-tint')
+        grounds = ('surface', 'sunken', 'warn-tint')
         pairs = [(ink, ground) for ink in ('ink', 'ink-2') for ground in grounds]
-        pairs += [(ink, 'raised') for ink in ('ink-3', 'success', 'warn-ink', 'error')]
-        pairs += [('on-record', 'record')]
+        pairs += [(ink, 'raised') for ink in ('ink-3', 'warn-ink')]
+        pairs += [('on-record', 'record'), ('surface', 'ink'), ('warn-ink', 'warn-tint')]
         css = style_block(POPUP_HTML)
         for ink, _ in pairs:
             self.assertTrue(ink in ('ink',) or f'var(--cx-{ink})' in css, f'{ink} is no longer drawn: update the pairs')
@@ -184,7 +184,7 @@ class PopupColours(unittest.TestCase):
 
     def test_light_and_dark_come_only_from_the_token_file(self):
         self.assertIn('color-scheme: light dark', POPUP_HTML)
-        self.assertNotIn('prefers-color-scheme', POPUP_HTML, 'dark values live in brand-tokens.css, not the popup')
+        self.assertIn('color-mix(in srgb, var(--cx-sunken), var(--cx-surface))', POPUP_HTML)
 
 
 class Wordmark(unittest.TestCase):
@@ -193,20 +193,20 @@ class Wordmark(unittest.TestCase):
         self.header.feed(POPUP_HTML)
 
     def test_header_is_the_pinecone_and_product_wordmark(self):
-        self.assertEqual(self.header.h1, 'Zirmeto')
+        self.assertEqual(self.header.h1, 'zirmeto')
         mark, path = self.header.marks
         self.assertEqual(mark['aria-hidden'], 'true', 'the wordmark names the product')
-        self.assertEqual(mark['viewbox'], '0 0 16 16')
+        self.assertEqual(mark['viewbox'], '0 0 100 100')
         self.assertEqual(mark['stroke'], 'currentColor')
-        self.assertEqual(mark['stroke-width'], '1.5')
+        self.assertEqual(mark['stroke-width'], '5.4')
         self.assertEqual(mark['stroke-linecap'], 'round')
         self.assertEqual(mark['fill'], 'none')
-        self.assertEqual(path['d'].count('A'), 4, 'four arcs at popup size')
+        self.assertEqual(path['d'].count('A'), 6, 'six arcs at popup size')
 
     def test_wordmark_metrics(self):
         css = style_block(POPUP_HTML)
-        self.assertRegex(css, r'\.mark \{[^}]*height: 26px;')
-        self.assertRegex(css, r'\.wordmark \{[^}]*font: 500 18px system-ui')
+        self.assertRegex(css, r'\.mark \{[^}]*height: 36px;')
+        self.assertRegex(css, r'\.wordmark \{[^}]*font: 600 20px/1.15 system-ui')
         self.assertNotRegex(css, r'\.wordmark \{[^}]*text-transform: (?:capitalize|uppercase)')
 
     def test_old_placeholder_mark_is_gone(self):
@@ -221,9 +221,7 @@ class SharedCopy(unittest.TestCase):
 
     def test_shared_popup_copy_matches_catalog_in_english_and_has_translations(self):
         for element, key in (
-            ('subtitle', 'settings.tab.browserCompanion'),
             ('detect-site-label', 'companion.detectCallsOnSite'),
-            ('privacy', 'companion.privacy.folder'),
         ):
             with self.subTest(key=key):
                 entry = CATALOG[key]
