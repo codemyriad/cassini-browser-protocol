@@ -119,10 +119,16 @@ test('popup record control: Start only with an opted-in app and a ready tab, wit
   const {popupState} = await state;
   const ready = extra => status([{tabId: 7, state: 'ready'}], {tabId: 7, recording: false, starting: false, appRecording: 'available', ...extra});
   assert.deepEqual(popupState(ready(), tab).record, {action: 'start', enabled: true, hint: '', label: 'Start recording'});
-  for (const appRecording of ['disconnected', 'unsupported', undefined])
-    assert.equal(popupState(ready({appRecording}), tab).record.enabled, false);
-  for (const tabs of [[], [{tabId: 4, state: 'ready'}], [{tabId: 7, state: 'checking'}]])
-    assert.equal(popupState(status(tabs, {appRecording: 'available'}), tab).record.enabled, false);
+  for (const appRecording of ['disconnected', 'unsupported', undefined]) {
+    const control = popupState(ready({appRecording}), tab).record;
+    assert.equal(control.enabled, false);
+    assert.ok(control.hint, `expected reason for appRecording=${appRecording}`);
+  }
+  for (const tabs of [[], [{tabId: 4, state: 'ready'}], [{tabId: 7, state: 'checking'}]]) {
+    const control = popupState(status(tabs, {appRecording: 'available'}), tab).record;
+    assert.equal(control.enabled, false);
+    assert.ok(control.hint, `expected reason for tabs=${JSON.stringify(tabs)}`);
+  }
   for (const state of ['reloadRequired', 'unavailable'])
     assert.equal(popupState(status([{tabId: 7, state}], {appRecording: 'available'}), tab).record, null);
   // Manual Start stays available for an unverified (listen-only) call with sources.

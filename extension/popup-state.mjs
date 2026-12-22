@@ -75,13 +75,13 @@ export function popupState(result, tab, reloadedTabId = null) {
       description: result.stopping ? 'Waiting for the capture request to finish stopping.' :
         'Zirmeto has requested capture for this tab. Waiting for the browser to finish preparing it.',
       note: 'Audio capture is not yet confirmed'};
-    if (result.mode === 'tab' && !result.tracks) return {...view, tone: 'rec',
-      title: 'Recording, no sound yet', description: 'Waiting for sound from this tab.'};
     if (result.failedSources?.length) return result.audioBlocked ?
       {...view, tone: 'warning', title: 'Click in the call to allow sound',
         description: "The browser is holding back this call's sound. Click anywhere in the call and Zirmeto tries again."} :
       {...view, tone: 'warning', title: result.tracks > 0 ? 'Browser capture is active' : 'Waiting for browser audio',
         description: 'Some browser audio sources have a problem. Check the meeting in Zirmeto.'};
+    if (result.mode === 'tab' && !result.tracks) return {...view, tone: 'rec',
+      title: 'Recording, no sound yet', description: 'Waiting for sound from this tab.'};
     if (result.mode === 'tab' && result.tracks > 0) return {...view, tone: 'rec', title: 'Browser capture is active',
       description: 'The extension is capturing audio for this tab. Check Zirmeto for the recording and its saved audio.'};
     if (!result.tracks) return {...view, tone: 'rec', title: 'Recording, no sound yet',
